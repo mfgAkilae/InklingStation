@@ -1,5 +1,7 @@
 # Inkling Station
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/mfgakilae)
+
 One executable file that installs, configures, and runs **[`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini)** (26.4B Looped MoE, 3.4B physical / 5.4B effective active parameters) locally on **`llama.cpp` (`b12905`)** with stacked speculative decoding (**`ngram-mod` + DFlash2 / DSpark**) — **no Python, no WSL2, no Docker, and no admin/root rights required** on either Windows or Linux.
 
 Built with the same live dashboard and single-file executable workflow as [`mfgAkilae/QwenStation`](https://github.com/mfgAkilae/QwenStation), with **automatic startup GPU detection** and a **pre-download GPU-tailored model picker** across:
