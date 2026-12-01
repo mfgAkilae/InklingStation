@@ -1,0 +1,620 @@
+"""Inkling Station: HTTP-API fuers Dashboard, Poller, App-Window-Lifecycle (Edge/Chrome --app) und CLI.
+
+Architektur, Sicherheits-Header (Host-Check, CSP, Token), /api/bye-Lifecycle und Single-Instance-Handling
+entsprechen 1:1 Qwen Station.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from . import __version__, clients, metrics, provision
+from .config import (
+    ARTIFACTS,
+    LLAMA_CPP_TAG,
+    MODEL_ID,
+    MODEL_SUBTITLE,
+    MODEL_TITLE,
+    PRESETS,
+    Config,
+    data_dir,
+    fit_context,
+    load_config,
+    resource_path,
+    save_settings,
+)
+from .gpu import GpuMonitor, pick, query_once
+from .mock import MockEngine, MockGpuMonitor
+from .setup import Setup
+from .supervisor import Supervisor, build_command, http_get
+
+LOG = logging.getLogger("inkling-station")
+SAMPLE_SECONDS = 1.0
+HISTORY = 1800  # 30 minutes
+MAX_BODY = 64 * 1024
+
+
+class Station:
+    def __init__(self, config: Config, supervisor=None, gpu_monitor=None) -> None:
+        self.config = config
+        self.token = secrets.token_urlsafe(24)
+        self.supervisor = supervisor or (MockEngine(config) if config.mock else Supervisor(config))
+        self.setup = Setup(config, self.supervisor.log)
+        self.setup.on_done = self._start_or_idle
+        self.gpu = gpu_monitor or (MockGpuMonitor() if config.mock else GpuMonitor(config.gpu_match))
+        self.tracker = metrics.Tracker(context_limit=PRESETS[config.preset]["context"])
+        self.samples: deque[dict] = deque(maxlen=HISTORY)
+        self.metrics_error: str | None = None
+        self.quit_event = threading.Event()
+        self.started = time.time()
+        self.last_poll = 0.0
+        self.bye_at = 0.0
+        self.window_opened_at = 0.0
+        self.browser: subprocess.Popen | None = None
+        self.browser_tracked: bool | None = None
+        self._generation = -1
+        self._metric_failures = 0
+        self._lock = threading.Lock()
+        self.httpd: ThreadingHTTPServer | None = None
+
+    # ---- polling -----------------------------------------------------------------
+
+    def start_background(self) -> None:
+        self.gpu.start()
+        threading.Thread(target=self._poll_loop, name="poller", daemon=True).start()
+
+    def _poll_loop(self) -> None:
+        tick = 0
+        while not self.quit_event.is_set():
+            started = time.time()
+            try:
+                self.poll_once(tick)
+            except Exception:
+                LOG.exception("poll tick failed")
+            tick += 1
+            self.quit_event.wait(max(0.05, SAMPLE_SECONDS - (time.time() - started)))
+
+    def poll_once(self, tick: int = 0) -> None:
+        sup = self.supervisor
+        state = sup.state
+        base = f"http://127.0.0.1:{self.config.api_port}"
+        if sup.generation != self._generation:
+            self._generation = sup.generation
+            self.tracker.reset(context_limit=sup.context)
+            self._metric_failures = 0
+        live = None
+        if state == "starting" and tick % 2 == 0:
+            try:
+                if http_get(f"{base}/health", timeout=1.5)[0] == 200:
+                    sup.mark_ready()
+            except (OSError, urllib.error.URLError):
+                pass
+        elif state == "ready":
+            try:
+                status, body = http_get(f"{base}/metrics", timeout=2.0)
+                if status != 200:
+                    raise OSError(f"HTTP {status}")
+                parsed = metrics.parse_prometheus(body.decode("utf-8", "replace"))
+                live = self.tracker.update(metrics.extract(parsed))
+                self.metrics_error = None
+                self._metric_failures = 0
+            except (OSError, urllib.error.URLError, ValueError) as exc:
+                self._metric_failures += 1
+                self.metrics_error = f"/metrics does not respond: {exc}"
+                if sup.external and self._metric_failures >= 5:
+                    sup.log.add("The server started elsewhere no longer responds.", "warn")
+                    sup.external_gone()
+        card = self.gpu.latest
+        fresh = card is not None and time.time() - card.get("t", 0) < 8
+        sample = {
+            "t": round(time.time(), 3),
+            "tps": live["tps"] if live else None,
+            "running": live["running"] if live else None,
+            "kv": live["kv"] if live else None,
+            "util": card["util"] if fresh else None,
+            "vram": card["mem_used"] if fresh else None,
+            "power": card["power"] if fresh else None,
+            "temp": card["temp"] if fresh else None,
+        }
+        with self._lock:
+            self.samples.append(sample)
+
+    # ---- state for the dashboard -------------------------------------------------
+
+    def state_json(self, since: float = 0.0, log_seq: int = 0, request_seq: int = 0) -> dict:
+        sup = self.supervisor
+        snap = sup.snapshot()
+        ready = snap["state"] == "ready"
+        with self._lock:
+            samples = [s for s in self.samples if s["t"] > since]
+        card = self.gpu.latest
+        preset = PRESETS[snap["preset"]]
+        return {
+            "now": round(time.time(), 3),
+            "station": {
+                "version": __version__,
+                "llama_cpp_tag": LLAMA_CPP_TAG,
+                "backend": self.config.backend,
+                "mock": self.config.mock,
+                "close_action": self.config.close_action,
+                "lan": self.config.lan,
+                "vision": self.config.vision,
+                "spec_enabled": self.config.spec_enabled,
+                "reasoning_effort": self.config.reasoning_effort,
+                "window_poll_age": round(time.time() - self.last_poll, 1) if self.last_poll else None,
+            },
+            "model": {
+                "id": MODEL_ID,
+                "title": MODEL_TITLE,
+                "subtitle": MODEL_SUBTITLE,
+                "context": snap["context"],
+                "max_seqs": preset["max_seqs"],
+                "spec_type": preset["spec_type"] if self.config.spec_enabled else "none",
+                "kv_k": snap["kv_k"],
+                "kv_v": snap["kv_v"],
+            },
+            "api": {"base_url": self.config.api_base_url, "model": MODEL_ID, "slug": clients.MODEL_SLUG},
+            "presets": {
+                k: {
+                    "label": v["label"],
+                    "context": v["context"],
+                    "max_seqs": v["max_seqs"],
+                    "note": v["note"],
+                    "spec_type": v["spec_type"],
+                    "kv_k": v["kv_k"],
+                    "kv_v": v["kv_v"],
+                    "download_gb": round(
+                        provision.preset_download_bytes(k, self.config.vision, self.config.spec_enabled) / 1e9, 1
+                    ),
+                }
+                for k, v in PRESETS.items()
+            },
+            **snap,
+            "setup": self.setup.snapshot(),
+            "phases": sup.phases() if snap["state"] in ("starting", "preflight") else [],
+            "live": self.tracker.latest if ready else None,
+            "totals": self.tracker.totals() if ready else None,
+            "metrics_error": self.metrics_error if ready else None,
+            "gpu": card if card and time.time() - card.get("t", 0) < 8 else None,
+            "gpu_error": self.gpu.error,
+            "samples": samples,
+            "requests": [r for r in self.tracker.requests if r["seq"] > request_seq] if ready else [],
+            "request_seq": self.tracker.request_seq,
+            "log": sup.log.since(log_seq),
+            "log_seq": sup.log.seq,
+        }
+
+    # ---- window lifecycle --------------------------------------------------------
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.config.station_port}/"
+
+    def open_window(self) -> None:
+        self.window_opened_at = time.time()
+        self.browser, self.browser_tracked = launch_window(self.url)
+        if self.browser is not None:
+            threading.Thread(target=self._classify_browser, daemon=True).start()
+
+    def _classify_browser(self) -> None:
+        assert self.browser is not None
+        try:
+            self.browser.wait(timeout=8)
+            self.browser_tracked = False
+        except subprocess.TimeoutExpired:
+            self.browser_tracked = True
+
+    def note_poll(self) -> None:
+        self.last_poll = time.time()
+
+    def window_gone(self) -> bool:
+        if not self.window_opened_at:
+            return False
+        now = time.time()
+        browser_alive = self.browser is not None and self.browser.poll() is None
+        if not self.last_poll:
+            return now - self.window_opened_at > 120 and not browser_alive
+        idle = now - self.last_poll
+        if idle <= 6:
+            return False
+        if self.bye_at >= self.last_poll:
+            return True
+        if self.browser_tracked:
+            return not browser_alive
+        if self.browser_tracked is None:
+            return False
+        return idle > 150
+
+    # ---- lifecycle ---------------------------------------------------------------
+
+    def make_server(self) -> ThreadingHTTPServer:
+        handler = type("Handler", (_Handler,), {"station": self})
+        httpd = ThreadingHTTPServer(("127.0.0.1", self.config.station_port), handler)
+        httpd.daemon_threads = True
+        return httpd
+
+    def serve(self) -> None:
+        self.httpd = self.make_server()
+        threading.Thread(target=self.httpd.serve_forever, name="http", daemon=True).start()
+
+    def shutdown(self) -> None:
+        self.quit_event.set()
+        try:
+            self.setup.cancel()
+            self.supervisor.shutdown()
+        finally:
+            self.gpu.stop()
+            if self.httpd is not None:
+                self.httpd.shutdown()
+                self.httpd.server_close()
+
+    def _boot(self) -> None:
+        try:
+            if not self.config.mock and self.supervisor.check_external():
+                self.setup.state = "done"
+                return
+            state = self.setup.check(self.config.preset)
+            if state in ("off", "done"):
+                self._start_or_idle()
+            elif not self.config.mock:
+                self.supervisor.refresh_clients(write=False)
+        except Exception:
+            LOG.exception("boot failed")
+            self.supervisor.log.add("Installation check failed. See station.log for details.", "error")
+            self.setup.state = "needed"
+
+    def _start_or_idle(self) -> None:
+        if self.quit_event.is_set():
+            return
+        if self.config.autostart:
+            self.supervisor.start(self.config.preset)
+        elif not self.config.mock:
+            self.supervisor.refresh_clients(write=False)
+
+    def run(self) -> int:
+        self.serve()
+        self.start_background()
+        if not self.config.mock:
+            self.setup.state = "checking"
+        if self.config.open_window:
+            self.open_window()
+        threading.Thread(target=self._boot, name="boot", daemon=True).start()
+        if sys.stdout is not None:
+            print(f"Inkling Station Dashboard: {self.url}", flush=True)
+            print(f"OpenAI API (when ready):   {self.config.api_base_url}  (model: {MODEL_ID})", flush=True)
+        try:
+            while not self.quit_event.wait(1.0):
+                if self.config.close_action == "stop" and self.window_gone():
+                    LOG.info("window closed, shutting down")
+                    break
+        except KeyboardInterrupt:
+            pass
+        self.shutdown()
+        return 0
+
+
+def launch_window(url: str) -> tuple[subprocess.Popen | None, bool | None]:
+    """Oeffnet das Dashboard als eigenes App-Fenster (Edge/Chrome --app), sonst im Standardbrowser."""
+    if os.name == "nt":
+        roots = [os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")]
+        relative = (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe")
+        for tail in relative:
+            for root in roots:
+                executable = Path(root) / tail if root else None
+                if executable and executable.is_file():
+                    profile = data_dir() / "window-profile"
+                    arguments = [
+                        str(executable),
+                        f"--app={url}",
+                        f"--user-data-dir={profile}",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--window-size=1340,920",
+                    ]
+                    try:
+                        return subprocess.Popen(
+                            arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                        ), None
+                    except OSError:
+                        LOG.exception("could not start %s", executable)
+    webbrowser.open(url)
+    return None, False
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = f"inkling-station/{__version__}"
+    station: Station
+
+    def log_message(self, format: str, *args) -> None:
+        pass
+
+    def _host_ok(self) -> bool:
+        port = self.station.config.station_port
+        return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def _send(self, status: int, body: bytes, content_type: str = "application/json; charset=utf-8") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, value) -> None:
+        self._send(status, json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+    def do_GET(self) -> None:
+        if not self._host_ok():
+            self._send(403, b"Forbidden", "text/plain")
+            return
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        if url.path in ("/", "/index.html"):
+            page = resource_path("dashboard.html").read_text(encoding="utf-8").replace("__STATION_TOKEN__", self.station.token)
+            body = page.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            )
+            self.end_headers()
+            self.wfile.write(body)
+        elif url.path == "/api/ping":
+            self._json(200, {"app": "inkling-station", "version": __version__})
+        elif url.path == "/api/state":
+            if self.headers.get("X-Station-Token") == self.station.token:
+                self.station.note_poll()
+
+            def number(name: str) -> float:
+                try:
+                    return float(query.get(name, ["0"])[0])
+                except ValueError:
+                    return 0.0
+
+            self._json(200, self.station.state_json(number("since"), int(number("log")), int(number("req"))))
+        elif url.path == "/favicon.ico":
+            self._send(204, b"", "image/x-icon")
+        else:
+            self._send(404, b"Not found", "text/plain")
+
+    def do_POST(self) -> None:
+        if not self._host_ok():
+            self._send(403, b"Forbidden", "text/plain")
+            return
+        url = urlsplit(self.path)
+        station = self.station
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY:
+            self._send(400, b"Bad request", "text/plain")
+            return
+        raw = self.rfile.read(length) if length else b""
+        if url.path == "/api/bye":
+            if parse_qs(url.query).get("token", [""])[0] == station.token:
+                station.bye_at = time.time()
+            self._send(204, b"")
+            return
+        if self.headers.get("X-Station-Token") != station.token:
+            self._send(403, b"Forbidden", "text/plain")
+            return
+        try:
+            payload = json.loads(raw) if raw else {}
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "Body must be a JSON object"})
+            return
+
+        sup = station.supervisor
+        if url.path == "/api/setup/start":
+            preset = payload.get("preset") or sup.preset
+            error = station.setup.start(str(payload.get("location") or ""), preset_name=preset)
+            self._json(200, {"ok": not error, "error": error})
+        elif url.path == "/api/setup/check":
+            preset = payload.get("preset") or sup.preset
+            if preset in PRESETS:
+                sup.preset = preset
+                station.config.preset = preset
+            if station.setup.state in ("needed", "failed", "done", "off"):
+                station.setup.state = "checking"
+                threading.Thread(target=station.setup.check, args=(preset,), name="setup-check", daemon=True).start()
+            self._json(200, {"ok": True})
+        elif url.path == "/api/setup/cancel":
+            threading.Thread(target=station.setup.cancel, name="setup-cancel", daemon=True).start()
+            self._json(200, {"ok": True})
+        elif url.path == "/api/start":
+            preset = payload.get("preset") or sup.preset
+            if preset not in PRESETS:
+                self._json(400, {"error": "Unknown preset"})
+                return
+            if not station.config.mock:
+                install = provision.check_installation(station.config, preset)
+                if not install["ready"]:
+                    station.setup.check(preset)
+                    self._json(409, {"error": f"Finish setup for preset '{preset}' first"})
+                    return
+            save_settings({"preset": preset})
+            self._json(200, {"ok": sup.start(preset, force=bool(payload.get("force")))})
+        elif url.path == "/api/stop":
+            threading.Thread(target=sup.stop, name="stop", daemon=True).start()
+            self._json(200, {"ok": True})
+        elif url.path == "/api/quit":
+            self._json(200, {"ok": True})
+            station.quit_event.set()
+        else:
+            self._send(404, b"Not found", "text/plain")
+
+
+# ---- entry point -------------------------------------------------------------------
+
+
+def _message_box(text: str, title: str = "Inkling Station", icon: int = 0x10) -> None:
+    if sys.stdout is not None and sys.stdout.isatty():
+        print(text)
+        return
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, text, title, icon)
+            return
+        except Exception:
+            pass
+    LOG.error(text)
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _running_instance(port: int) -> bool:
+    try:
+        status, body = http_get(f"http://127.0.0.1:{port}/api/ping", timeout=1.5)
+        return status == 200 and json.loads(body).get("app") == "inkling-station"
+    except (OSError, urllib.error.URLError, ValueError):
+        return False
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="Inkling-Station", description="Inkling 2 Mini on llama.cpp (AMD RX 6800 XT) with live monitor.")
+    p.add_argument("--config", help="Path to inkling-station.json")
+    p.add_argument("--preset", choices=sorted(PRESETS), help="Model & drafter preset")
+    p.add_argument("--backend", choices=("vulkan", "rocm"), help="GPU backend (Windows: vulkan, Linux: vulkan or rocm)")
+    p.add_argument("--api-port", "--port", type=int, dest="api_port", help="Port of the OpenAI API (default: 8001)")
+    p.add_argument("--station-port", type=int, help="Port of the dashboard (default: 8011)")
+    p.add_argument("--effort", dest="reasoning_effort", help="Default reasoning_effort (none..max)")
+    p.add_argument("--vision", action="store_true", default=None, help="Load mmproj-F16.gguf (~640 MiB VRAM)")
+    p.add_argument("--no-spec", action="store_false", dest="spec_enabled", default=None, help="Disable speculative decoding")
+    p.add_argument("--lan", action="store_true", default=None, help="Bind API to 0.0.0.0 (LAN)")
+    p.add_argument("--no-autostart", action="store_false", dest="autostart", default=None)
+    p.add_argument("--no-window", "--no-browser", action="store_false", dest="open_window", default=None)
+    p.add_argument("--no-register-clients", action="store_false", dest="register_clients", default=None)
+    p.add_argument("--no-fit-context", action="store_false", dest="fit_context", default=None)
+    p.add_argument("--keep", action="store_const", const="keep", dest="close_action", default=None,
+                   help="Keep the model running when the window closes")
+    p.add_argument("--gpu", dest="gpu_match", help="Substring of target GPU name (default: 6800)")
+    p.add_argument("--models-dir", help="Folder holding GGUF checkpoints")
+    p.add_argument("--llama-bin", dest="llama_server_bin", help="Path to llama-server(.exe)")
+    p.add_argument("--extra-args", help="Extra arguments appended to llama-server")
+    p.add_argument("--mock", action="store_true", default=None, help="Fake server instead of GPU")
+    p.add_argument("--setup", action="store_true", help="Download llama.cpp b12905 + preset GGUFs and exit")
+    p.add_argument("--check", action="store_true", help="Print installation, GPU & VRAM fit state as JSON")
+    p.add_argument("--dry-run", action="store_true", help="Print resulting llama-server command and exit")
+    p.add_argument("--list-presets", action="store_true", help="List all presets with 16 GB VRAM budgets")
+    p.add_argument("--version", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.version:
+        _message_box(f"Inkling Station {__version__}", icon=0x40)
+        return 0
+    logging.basicConfig(
+        filename=str(data_dir() / "station.log"),
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    overrides = {
+        k: getattr(args, k)
+        for k in (
+            "preset", "backend", "api_port", "station_port", "reasoning_effort", "vision",
+            "spec_enabled", "lan", "autostart", "open_window", "close_action", "gpu_match",
+            "models_dir", "llama_server_bin", "extra_args", "register_clients", "fit_context", "mock",
+        )
+        if getattr(args, k, None) is not None
+    }
+    config = load_config(args.config, overrides)
+
+    if args.list_presets:
+        print(f"Inkling Station {__version__} · llama.cpp {LLAMA_CPP_TAG}\n")
+        for name, p in PRESETS.items():
+            t_gb = ARTIFACTS[p["target"]]["bytes"] / 1e9
+            d_gb = ARTIFACTS[p["drafter"]]["bytes"] / 1e9 if p.get("drafter") else 0.0
+            fit16 = fit_context(15200, name, vision=config.vision)
+            fit_str = f"up to {fit16['context']:,} tok ({fit16['kv_k']}/{fit16['kv_v']})" if fit16 else "does not fit 16 GB"
+            print(f"- {name:18s} | Target {t_gb:5.2f} GB + Draft {d_gb:4.2f} GB | {p['spec_type']:22s} | 16GB-Fit: {fit_str}")
+            print(f"    {p['note']}")
+        return 0
+
+    if args.setup:
+        result = provision.provision_preset(config, config.preset, progress=lambda m: print(m, flush=True))
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result["ready"] else 1
+
+    if args.check:
+        install = provision.check_installation(config, config.preset)
+        gpus = query_once(config.gpu_match)
+        card = pick(gpus, config.gpu_match)
+        fit_cur = fit_context(card["mem_free"], config.preset, vision=config.vision) if card and card.get("mem_free") is not None else None
+        fit_16g = fit_context(15200, config.preset, vision=config.vision)
+        print(json.dumps({
+            "version": __version__,
+            "llama_cpp_tag": LLAMA_CPP_TAG,
+            "preset": config.preset,
+            "backend": config.backend,
+            "install": install,
+            "gpu_selected": card,
+            "gpus": gpus,
+            "fit_current_gpu": fit_cur,
+            "fit_16gb_rx6800xt_ref": fit_16g,
+        }, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.dry_run:
+        preset = PRESETS[config.preset]
+        fit16 = fit_context(15200, config.preset, vision=config.vision)
+        ctx = fit16["context"] if (config.fit_context and fit16) else preset["context"]
+        kv_k = fit16["kv_k"] if (config.fit_context and fit16) else preset["kv_k"]
+        kv_v = fit16["kv_v"] if (config.fit_context and fit16) else preset["kv_v"]
+        server = provision.find_llama_server(config) or Path("bin/llama-server.exe" if sys.platform == "win32" else "bin/llama-server")
+        cmd, _ = build_command(config, server, config.preset, ctx, kv_k, kv_v)
+        print(" ".join(cmd))
+        return 0
+
+    if config.mock and args.api_port is None:
+        config.api_port = _free_port()
+
+    if _running_instance(config.station_port):
+        if config.open_window:
+            launch_window(f"http://127.0.0.1:{config.station_port}/")
+        return 0
+
+    try:
+        return Station(config).run()
+    except OSError as exc:
+        LOG.exception("startup failed")
+        _message_box(f"Inkling Station could not start:\n{exc}\n\nIs port {config.station_port} already in use?")
+        return 1
+    except Exception as exc:
+        LOG.exception("fatal")
+        _message_box(f"Inkling Station crashed:\n{exc!r}\n\nDetails: {data_dir() / 'station.log'}")
+        return 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

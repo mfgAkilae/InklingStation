@@ -1,0 +1,231 @@
+"""Mock-Server fuer Entwicklung & Unit-Tests ohne echte RX 6800 XT.
+
+Emuliert einen laufenden llama-server b12905 inkl. /health, /metrics (llamacpp:*) und /v1/models
+mit exakt derselben Zustands- und Telemetriestruktur wie Supervisor.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .config import LLAMA_CPP_TAG, MODEL_ID, PRESETS, Config
+from .supervisor import LogBuffer
+
+
+class MockEngine:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.log = LogBuffer()
+        self.state = "idle"
+        self.preset = config.preset
+        self.context = PRESETS[config.preset]["context"]
+        self.kv_k = PRESETS[config.preset]["kv_k"]
+        self.kv_v = PRESETS[config.preset]["kv_v"]
+        self.message = ""
+        self.error: dict | None = None
+        self.warnings: list[str] = []
+        self.preflight: list[dict] = []
+        self.gpu_processes: list[dict] = []
+        self.facts: dict = {"llama_build": LLAMA_CPP_TAG, "kv_tokens": self.context, "backend": "vulkan (mock)"}
+        self.clients: dict = {}
+        self.external = False
+        self.generation = 0
+        self.started_at = 0.0
+        self.ready_at = 0.0
+        self._httpd: ThreadingHTTPServer | None = None
+        self._t0 = time.time()
+        self._prompt_new = 4200
+        self._prompt_cached = 18500
+        self._gen_tokens = 0
+        self._drafts = 0
+        self._draft_tokens = 0
+        self._accepted = 0
+        self._per_pos = [0] * 7
+        self._stop = threading.Event()
+        self._sim_thread: threading.Thread | None = None
+
+    def snapshot(self) -> dict:
+        return {
+            "state": self.state,
+            "preset": self.preset,
+            "context": self.context,
+            "kv_k": self.kv_k,
+            "kv_v": self.kv_v,
+            "fit": {"context": self.context, "kv_gib": 0.83, "fixed_gib": 12.34, "needed_gib": 13.92,
+                    "kv_k": self.kv_k, "kv_v": self.kv_v, "kv_downgraded": False},
+            "message": self.message,
+            "error": self.error,
+            "warning": " · ".join(self.warnings) if self.warnings else None,
+            "warnings": list(self.warnings),
+            "preflight": list(self.preflight),
+            "gpu_processes": list(self.gpu_processes),
+            "facts": dict(self.facts),
+            "clients": dict(self.clients),
+            "external": self.external,
+            "generation": self.generation,
+            "started_at": self.started_at,
+            "ready_at": self.ready_at,
+            "command": ["llama-server", "--mock"],
+        }
+
+    def phases(self) -> list[dict]:
+        return [{"key": "mock", "label": "Start mock llama-server", "status": "done", "typical": 1, "seconds": 0.2}]
+
+    def refresh_clients(self, write: bool = False) -> dict:
+        return self.clients
+
+    def check_external(self) -> bool:
+        return False
+
+    def external_gone(self) -> None:
+        self.state = "stopped"
+
+    def mark_ready(self) -> None:
+        self.state = "ready"
+        self.ready_at = time.time()
+
+    def start(self, preset_name: str | None = None, force: bool = False) -> bool:
+        if preset_name and preset_name in PRESETS:
+            self.preset = preset_name
+            self.context = PRESETS[preset_name]["context"]
+            self.kv_k = PRESETS[preset_name]["kv_k"]
+            self.kv_v = PRESETS[preset_name]["kv_v"]
+            self.facts["kv_tokens"] = self.context
+        if self.state == "ready":
+            return False
+        self.generation += 1
+        self.started_at = time.time()
+        self._stop.clear()
+        self._start_http()
+        self.state = "ready"
+        self.ready_at = time.time()
+        self.log.add("=== Mock llama-server ready (simulates RX 6800 XT + Inkling 2 Mini DFlash2).", "step")
+        self._sim_thread = threading.Thread(target=self._simulate, daemon=True)
+        self._sim_thread.start()
+        return True
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.state = "stopped"
+        self.message = "Stopped"
+        if self._httpd:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            self._httpd = None
+
+    def shutdown(self) -> None:
+        self.stop()
+
+    def _simulate(self) -> None:
+        tick = 0
+        while not self._stop.is_set():
+            tick += 1
+            if tick % 10 < 7:
+                self._gen_tokens += 108
+                self._drafts += 24
+                self._draft_tokens += 24 * 7
+                rates = (0.86, 0.74, 0.62, 0.51, 0.42, 0.34, 0.27)
+                for idx, r in enumerate(rates):
+                    inc = int(round(24 * r))
+                    self._per_pos[idx] += inc
+                    self._accepted += inc
+            elif tick % 10 == 7:
+                self._prompt_new += 1400
+                self._prompt_cached += 18600
+            self._stop.wait(1.0)
+
+    def _render_metrics(self) -> str:
+        elapsed = max(1.0, time.time() - self._t0)
+        running = 1 if int(elapsed) % 10 < 7 else 0
+        lines = [
+            f"llamacpp:prompt_tokens_total {self._prompt_new}",
+            f"llamacpp:prompt_tokens_cached_total {self._prompt_cached}",
+            f"llamacpp:prompt_seconds_total {round(self._prompt_new / 780.0, 3)}",
+            f"llamacpp:tokens_predicted_total {self._gen_tokens}",
+            f"llamacpp:tokens_predicted_seconds_total {round(self._gen_tokens / 106.0, 3)}",
+            f"llamacpp:n_decode_total {max(1, self._drafts)}",
+            f"llamacpp:n_tokens_max {min(self.context, 24500)}",
+            f"llamacpp:spec_decode_num_drafts_total {self._drafts}",
+            f"llamacpp:spec_decode_num_draft_tokens_total {self._draft_tokens}",
+            f"llamacpp:spec_decode_num_accepted_tokens_total {self._accepted}",
+            "llamacpp:prompt_tokens_seconds 780.0",
+            f"llamacpp:predicted_tokens_seconds {round(104.0 + 10.0 * math.sin(elapsed), 1)}",
+            f"llamacpp:requests_processing {running}",
+            "llamacpp:requests_deferred 0",
+        ]
+        for idx, val in enumerate(self._per_pos):
+            lines.append(f'llamacpp:spec_decode_num_accepted_tokens_per_pos_total{{position="{idx}"}} {val}')
+        return "\n".join(lines) + "\n"
+
+    def _start_http(self) -> None:
+        engine = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):
+                if self.path == "/health":
+                    body = b'{"status":"ok"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/metrics":
+                    body = engine._render_metrics().encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/v1/models":
+                    body = json.dumps({"object": "list", "data": [{"id": MODEL_ID}]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_error(404)
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", self.config.api_port), Handler)
+        threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
+
+
+class MockGpuMonitor:
+    def __init__(self) -> None:
+        self.error: str | None = None
+        self.latest: dict | None = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        t0 = time.time()
+        while not self._stop.is_set():
+            dt = time.time() - t0
+            self.latest = {
+                "index": 0,
+                "name": "AMD Radeon RX 6800 XT (Mock)",
+                "util": round(88.0 + 6.0 * math.sin(dt / 2.0), 1),
+                "mem_used": 13420.0,
+                "mem_total": 16384.0,
+                "mem_free": 2964.0,
+                "power": round(215.0 + 18.0 * math.sin(dt / 3.0), 1),
+                "power_limit": 300.0,
+                "temp": round(68.0 + 2.0 * math.sin(dt / 5.0), 1),
+                "fan": 45.0,
+                "source": "mock",
+                "t": round(time.time(), 3),
+            }
+            self._stop.wait(1.0)

@@ -1,0 +1,552 @@
+"""Startet, ueberwacht und stoppt den nativen llama-server fuer Inkling 2 Mini (Windows & Linux).
+
+Zustandsmaschine und Telemetrie-Schema sind 1:1 an Qwen Station angelehnt:
+idle | stopped | preflight | starting | ready | stopping | blocked | failed.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from pathlib import Path
+
+from . import clients, gpu, provision
+from .config import ARTIFACTS, LLAMA_CPP_TAG, MODEL_ID, PRESETS, Config, fit_context
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_POLL_NOISE = re.compile(r'"GET /(?:metrics|health|slots) HTTP')
+
+# key, label, log marker that opens the phase, typical seconds on an RX 6800 XT SSD
+PHASES = (
+    ("prepare", "Check requirements & VRAM", None, 2),
+    ("weights", "Load Inkling 2 Mini weights to GPU", re.compile(r"llama_model_load_from_file|load_tensors"), 16),
+    ("drafter", "Load speculative drafter", re.compile(r"draft|speculative|dflash|dspark", re.I), 3),
+    ("kv", "Allocate KV cache & SWA checkpoints", re.compile(r"llama_kv_cache|kv_self|context_size|n_ctx"), 3),
+    ("api", "Start OpenAI-compatible API", re.compile(r"server is listening on|HTTP server listening|all slots are idle"), 2),
+)
+
+_READY_RE = re.compile(r"server is listening on|HTTP server listening|all slots are idle", re.I)
+_FACT_BUILD = re.compile(r"version:\s*\d+\s*\(([0-9a-f]+)\)|build\s*=\s*(\d+)", re.I)
+_FACT_CTX = re.compile(r"\bn_ctx\s*=\s*(\d+)")
+
+_HINTS = (
+    (re.compile(r"failed to add token 200\d\d\d|GGML_ABORT", re.I),
+     "Inkling 2 Mini DFlash2 requires llama.cpp >= b12905 (PR #33073) and the updated maternion drafter (200,058 vocab)."),
+    (re.compile(r"markov_w1\.weight.*wrong shape", re.I),
+     "Wrong DSpark file format: mainline llama.cpp requires Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file."),
+    (re.compile(r"out of memory|failed to allocate|VK_ERROR_OUT_OF_DEVICE_MEMORY|hipErrorOutOfMemory", re.I),
+     "Not enough free VRAM on the GPU. Close other GPU apps or pick a smaller preset (e.g. iq2-128k-dflash2)."),
+    (re.compile(r"DeviceLostError|VK_ERROR_DEVICE_LOST", re.I),
+     "Vulkan driver timeout (TDR). Update AMD Adrenalin drivers or lower ubatch-size."),
+    (re.compile(r"address already in use|bind.*failed", re.I),
+     "The API port is already in use."),
+)
+
+
+def http_get(url: str, timeout: float = 2.0) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, headers={"Accept": "*/*"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def _port_open(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.4)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+class LogBuffer:
+    def __init__(self, size: int = 3000) -> None:
+        self._lines: deque[dict] = deque(maxlen=size)
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    @property
+    def seq(self) -> int:
+        return self._seq
+
+    def add(self, text: str, level: str | None = None, progress: bool = False) -> None:
+        text = _ANSI.sub("", text).rstrip()
+        if not text:
+            return
+        if level is None:
+            if re.search(r"\bERROR\b|Traceback|Error:|Exception|GGML_ABORT|failed to allocate", text, re.I):
+                level = "error"
+            elif re.search(r"\bWARN(?:ING)?\b", text, re.I):
+                level = "warn"
+            elif text.startswith(("===", "---")):
+                level = "step"
+            else:
+                level = "info"
+        with self._lock:
+            if progress and self._lines and self._lines[-1].get("progress"):
+                self._lines.pop()
+            self._seq += 1
+            self._lines.append({
+                "seq": self._seq,
+                "t": round(time.time(), 3),
+                "text": text[:2000],
+                "level": level,
+                "progress": progress,
+            })
+
+    def since(self, seq: int, limit: int = 400) -> list[dict]:
+        with self._lock:
+            lines = [line for line in self._lines if line["seq"] > seq]
+        return lines[-limit:]
+
+    def errors(self, count: int = 6) -> list[str]:
+        with self._lock:
+            return [line["text"] for line in self._lines if line["level"] == "error"][-count:]
+
+
+def build_command(
+    config: Config,
+    server_bin: Path,
+    preset_name: str,
+    context: int,
+    kv_k: str,
+    kv_v: str,
+) -> tuple[list[str], dict[str, str]]:
+    """Erzeugt die exakt auf llama.cpp b12905 verifizierte llama-server-Kommandozeile."""
+    preset = PRESETS[preset_name]
+    models_dir = config.resolved_models_dir()
+    target_path = models_dir / ARTIFACTS[preset["target"]]["local"]
+
+    host = "0.0.0.0" if config.lan else "127.0.0.1"
+    cmd: list[str] = [
+        str(server_bin),
+        "--model", str(target_path),
+        "--alias", MODEL_ID,
+        "--host", host,
+        "--port", str(config.api_port),
+        "--ctx-size", str(context),
+        "--parallel", str(preset["max_seqs"]),
+        "--n-gpu-layers", "99",
+        "--flash-attn", "on",
+        "--cache-type-k", kv_k,
+        "--cache-type-v", kv_v,
+        "--batch-size", str(preset["batch_size"]),
+        "--ubatch-size", str(preset["ubatch_size"]),
+        # Prefix-Cache & SWA-1024-Checkpoints im Host-RAM (entscheidend fuer schnelle Tool-Turns!)
+        "--cache-ram", str(config.cache_ram_mib),
+        "--ctx-checkpoints", str(config.ctx_checkpoints),
+        "--checkpoint-min-step", str(config.checkpoint_min_step),
+        # Inkling-2-Mini Template, Reasoning & empfohlene Sampling-Defaults (keine Truncation)
+        "--jinja",
+        "--reasoning", "on",
+        "--reasoning-effort", config.reasoning_effort,
+        "--temp", "1.0",
+        "--top-p", "1.0",
+        "--top-k", "0",
+        "--min-p", "0.0",
+        "--repeat-penalty", "1.0",
+        "--metrics",
+    ]
+
+    if config.vision:
+        mmproj_path = models_dir / ARTIFACTS["mmproj_f16"]["local"]
+        cmd += ["--mmproj", str(mmproj_path)]
+
+    if config.spec_enabled and preset.get("spec_type"):
+        cmd += ["--spec-type", preset["spec_type"]]
+        drafter_key = preset.get("drafter")
+        if drafter_key:
+            drafter_path = models_dir / ARTIFACTS[drafter_key]["local"]
+            cmd += [
+                "--spec-draft-model", str(drafter_path),
+                "--n-gpu-layers-draft", "99",
+                "--spec-draft-n-max", str(preset["draft_n_max"]),
+                "--spec-draft-n-min", "0",
+            ]
+        elif preset.get("draft_n_max"):
+            cmd += ["--spec-draft-n-max", str(preset["draft_n_max"])]
+
+    if config.extra_args.strip():
+        cmd += shlex.split(config.extra_args.strip())
+
+    env = dict(os.environ)
+    if config.backend == "rocm" and sys.platform != "win32":
+        env.setdefault("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    return cmd, env
+
+
+class Supervisor:
+    """Verwaltet den Lebenszyklus des nativen llama-server-Prozesses."""
+
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.log = LogBuffer()
+        self.state = "idle"  # idle | stopped | preflight | starting | ready | stopping | blocked | failed
+        self.preset = config.preset
+        self.context = PRESETS[config.preset]["context"]
+        self.kv_k = PRESETS[config.preset]["kv_k"]
+        self.kv_v = PRESETS[config.preset]["kv_v"]
+        self.fit_info: dict | None = None
+        self.last_command: list[str] = []
+        self.message = ""
+        self.error: dict | None = None
+        self.warnings: list[str] = []
+        self.preflight: list[dict] = []
+        self.gpu_processes: list[dict] = []
+        self.facts: dict = {"llama_build": LLAMA_CPP_TAG, "kv_tokens": None, "backend": config.backend}
+        self.clients: dict = {}
+        self.generation = 0
+        self.started_at = 0.0
+        self.ready_at = 0.0
+        self.external = False
+        self._phase_index = 0
+        self._phase_start: dict[int, float] = {}
+        self._phase_done: dict[int, float] = {}
+        self._process: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "state": self.state,
+                "preset": self.preset,
+                "context": self.context,
+                "kv_k": self.kv_k,
+                "kv_v": self.kv_v,
+                "fit": self.fit_info,
+                "message": self.message,
+                "error": self.error,
+                "warning": " · ".join(self.warnings) if self.warnings else None,
+                "warnings": list(self.warnings),
+                "preflight": list(self.preflight),
+                "gpu_processes": list(self.gpu_processes),
+                "facts": dict(self.facts),
+                "clients": dict(self.clients),
+                "external": self.external,
+                "generation": self.generation,
+                "started_at": self.started_at,
+                "ready_at": self.ready_at,
+                "command": list(self.last_command),
+            }
+
+    def phases(self) -> list[dict]:
+        now = time.time()
+        out = []
+        with self._lock:
+            p_idx = self._phase_index
+            has_drafter = bool(self.config.spec_enabled and PRESETS[self.preset].get("drafter"))
+            for idx, (key, label, _, typical) in enumerate(PHASES):
+                if key == "drafter" and not has_drafter:
+                    status = "skipped"
+                    sec = 0.0
+                elif idx < p_idx:
+                    status = "done"
+                    sec = self._phase_done.get(idx, 0.0)
+                elif idx == p_idx:
+                    status = "active"
+                    sec = max(0.0, now - self._phase_start.get(idx, self.started_at or now))
+                else:
+                    status = "pending"
+                    sec = 0.0
+                out.append({
+                    "key": key,
+                    "label": label,
+                    "status": status,
+                    "typical": typical,
+                    "seconds": round(sec, 1),
+                })
+        return out
+
+    def _enter_phase(self, idx: int) -> None:
+        now = time.time()
+        with self._lock:
+            if idx <= self._phase_index:
+                return
+            for prev in range(self._phase_index, idx):
+                start_t = self._phase_start.get(prev, self.started_at or now)
+                self._phase_done.setdefault(prev, max(0.1, now - start_t))
+            self._phase_index = idx
+            self._phase_start[idx] = now
+
+    def refresh_clients(self, write: bool = False) -> dict:
+        if self.config.mock:
+            return self.clients
+        preset = PRESETS[self.preset]
+        report = clients.sync_all(
+            self.config.api_base_url,
+            self.context,
+            preset["variant"],
+            vision=self.config.vision,
+            write=write and self.config.register_clients,
+        )
+        with self._lock:
+            self.clients = report
+        return report
+
+    def check_external(self) -> bool:
+        try:
+            status, _ = http_get(f"http://127.0.0.1:{self.config.api_port}/health", timeout=1.2)
+            if status == 200:
+                with self._lock:
+                    self.state = "ready"
+                    self.external = True
+                    self.ready_at = time.time()
+                    self.generation += 1
+                self.refresh_clients(write=False)
+                self.log.add("Detected an already running llama-server on the API port.", "step")
+                return True
+        except (OSError, urllib.error.URLError):
+            pass
+        return False
+
+    def external_gone(self) -> None:
+        with self._lock:
+            if self.external:
+                self.external = False
+                self.state = "stopped"
+                self.message = "The external server stopped"
+
+    def mark_ready(self) -> None:
+        now = time.time()
+        with self._lock:
+            if self.state != "starting":
+                return
+            for prev in range(self._phase_index, len(PHASES)):
+                start_t = self._phase_start.get(prev, self.started_at or now)
+                self._phase_done.setdefault(prev, max(0.1, now - start_t))
+            self._phase_index = len(PHASES)
+            self.state = "ready"
+            self.ready_at = now
+        self.refresh_clients(write=True)
+        elapsed = round(self.ready_at - self.started_at, 1) if self.started_at else 0
+        self.log.add(
+            f"=== Inkling 2 Mini ready in {elapsed} s ({self.context:,} context, {self.kv_k}/{self.kv_v} KV).",
+            "step",
+        )
+
+    def start(self, preset_name: str | None = None, force: bool = False) -> bool:
+        with self._lock:
+            if self.state in ("preflight", "starting", "ready", "stopping"):
+                return False
+            if preset_name and preset_name in PRESETS:
+                self.preset = preset_name
+                self.config.preset = preset_name
+            self.state = "preflight"
+            self.message = ""
+            self.error = None
+            self.warnings = []
+            self.preflight = []
+            self.gpu_processes = []
+            self._phase_index = 0
+            self._phase_start = {0: time.time()}
+            self._phase_done = {}
+            self.started_at = time.time()
+            self.ready_at = 0.0
+            self.external = False
+            self.generation += 1
+        threading.Thread(target=self._run_start, args=(force,), name="server-start", daemon=True).start()
+        return True
+
+    def _block(self, title: str, checks: list[dict], forceable: bool = False, hogs: list[dict] | None = None) -> None:
+        with self._lock:
+            self.state = "blocked"
+            self.preflight = checks
+            self.gpu_processes = hogs or []
+            self.error = {"title": title, "detail": "", "raw": "", "forceable": forceable}
+        self.log.add(f"WARNING: {title}", "warn")
+
+    def _fail(self, title: str, detail: str, raw: str = "") -> None:
+        with self._lock:
+            self.state = "failed"
+            self.error = {"title": title, "detail": detail, "raw": raw, "forceable": False}
+        self.log.add(f"ERROR: {title}: {detail}", "error")
+
+    def _run_start(self, force: bool = False) -> None:
+        preset_name = self.preset
+        preset = PRESETS[preset_name]
+        checks: list[dict] = []
+
+        # 1. Binary & Models
+        install = provision.check_installation(self.config, preset_name)
+        checks.append({
+            "label": f"llama-server ({LLAMA_CPP_TAG})",
+            "ok": install["llama_server_ok"],
+            "detail": install["llama_server"] if install["llama_server_ok"] else "Missing — run Setup first",
+        })
+        missing = install["missing_models"]
+        checks.append({
+            "label": f"Models ({preset_name})",
+            "ok": not missing,
+            "detail": "Present and size-verified" if not missing else
+                      "Missing: " + ", ".join(ARTIFACTS[k]["local"] for k in missing),
+        })
+
+        # 2. Port check (re-attach if llama-server is already alive there)
+        port_busy = _port_open(self.config.api_port)
+        if port_busy and self.check_external():
+            return
+        checks.append({
+            "label": f"API port {self.config.api_port}",
+            "ok": not port_busy,
+            "detail": "Free" if not port_busy else f"Port {self.config.api_port} is already in use by another program",
+        })
+
+        if not install["llama_server_ok"] or missing or port_busy:
+            self._block("Cannot start yet", checks, forceable=False)
+            return
+
+        # 3. GPU & VRAM Context-Fitting (gegen Windows-WDDM-Paging!)
+        chosen_ctx = preset["context"]
+        chosen_k = preset["kv_k"]
+        chosen_v = preset["kv_v"]
+        fit_result = None
+        hogs: list[dict] = []
+        if self.config.fit_context:
+            try:
+                rows = gpu.query_once(self.config.gpu_match, timeout=8.0)
+                card = gpu.pick(rows, self.config.gpu_match)
+            except Exception as exc:
+                card = None
+                self.warnings.append(f"GPU preflight skipped ({exc}); using preset context.")
+            if card and card.get("mem_free") is not None:
+                free_mib = float(card["mem_free"])
+                total_mib = float(card.get("mem_total") or 0)
+                fit_result = fit_context(free_mib, preset_name, vision=self.config.vision)
+                if fit_result is None:
+                    hogs = gpu.gpu_processes(max_mib=total_mib or 32768)
+                    checks.append({
+                        "label": "Free VRAM",
+                        "ok": False,
+                        "detail": (
+                            f"{free_mib / 1024:.1f} GiB free on {card['name']} "
+                            f"(preset '{preset_name}' needs ~{fit_context(15200, preset_name, vision=self.config.vision)['needed_gib'] if fit_context(15200, preset_name, vision=self.config.vision) else 18.5:.1f} GiB)"
+                        ),
+                    })
+                    if not force:
+                        self._block("Not enough free VRAM", checks, forceable=True, hogs=hogs)
+                        return
+                    self.warnings.append("Started anyway despite tight VRAM — watch for Windows WDDM paging.")
+                else:
+                    chosen_ctx = fit_result["context"]
+                    chosen_k = fit_result["kv_k"]
+                    chosen_v = fit_result["kv_v"]
+                    checks.append({
+                        "label": "Free VRAM",
+                        "ok": True,
+                        "detail": f"{free_mib / 1024:.1f} GiB free on {card['name']} → {chosen_ctx:,} tokens ({chosen_k}/{chosen_v} KV)",
+                    })
+                    if chosen_ctx < preset["context"]:
+                        self.warnings.append(
+                            f"Context reduced from {preset['context']:,} to {chosen_ctx:,} tokens "
+                            f"({free_mib / 1024:.1f} GiB free) to avoid Windows GPU paging."
+                        )
+                    if fit_result.get("kv_downgraded"):
+                        self.warnings.append("KV cache lowered to q4_0/q4_0 so the model stays fully in VRAM.")
+
+        server_bin = Path(install["llama_server"])
+        cmd, env = build_command(self.config, server_bin, preset_name, chosen_ctx, chosen_k, chosen_v)
+
+        with self._lock:
+            self.preflight = checks
+            self.context = chosen_ctx
+            self.kv_k = chosen_k
+            self.kv_v = chosen_v
+            self.fit_info = fit_result
+            self.last_command = cmd
+            self.facts["kv_tokens"] = chosen_ctx
+            self.facts["kv_type"] = f"{chosen_k}/{chosen_v}"
+            self.state = "starting"
+        self._enter_phase(1)
+
+        self.log.add(f"=== Starting llama-server ({preset['label']}, context {chosen_ctx:,}, KV {chosen_k}/{chosen_v})", "step")
+        self.log.add("--- Command: " + " ".join(cmd), "info")
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                creationflags=NO_WINDOW,
+            )
+        except OSError as exc:
+            self._fail("Could not launch llama-server", str(exc))
+            return
+
+        with self._lock:
+            self._process = proc
+
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = raw.rstrip()
+            if _POLL_NOISE.search(line):
+                continue
+            self.log.add(line)
+            m_ctx = _FACT_CTX.search(line)
+            if m_ctx:
+                with self._lock:
+                    self.facts["kv_tokens"] = int(m_ctx.group(1))
+            for idx, (_, _, pattern, _) in enumerate(PHASES):
+                if pattern and pattern.search(line):
+                    self._enter_phase(idx)
+            if _READY_RE.search(line):
+                self.mark_ready()
+            for hint_re, hint_text in _HINTS:
+                if hint_re.search(line) and hint_text not in self.warnings:
+                    self.warnings.append(hint_text)
+
+        code = proc.wait()
+        with self._lock:
+            was_running = self.state in ("starting", "ready")
+            self._process = None
+            if was_running and code != 0:
+                detail = self.warnings[-1] if self.warnings else f"llama-server exited with code {code}."
+                raw_tail = "\n".join(self.log.errors(5))
+                self.state = "failed"
+                self.error = {"title": "The server stopped with an error", "detail": detail, "raw": raw_tail, "forceable": False}
+            elif self.state not in ("failed", "blocked"):
+                self.state = "stopped"
+                self.message = "Stopped"
+        self.log.add(f"=== llama-server exited (code {code})", "step")
+
+    def stop(self) -> None:
+        with self._lock:
+            proc = self._process
+            if self.external:
+                self.external = False
+                self.state = "stopped"
+                self.message = "Detached from external server"
+                return
+            if proc is None or proc.poll() is not None:
+                self.state = "stopped"
+                self.message = "Stopped"
+                return
+            self.state = "stopping"
+        self.log.add("--- Stopping llama-server ...", "step")
+        try:
+            proc.terminate()
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        except OSError:
+            pass
+        with self._lock:
+            self.state = "stopped"
+            self.message = "Stopped"
+
+    def shutdown(self) -> None:
+        self.stop()

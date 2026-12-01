@@ -1,0 +1,168 @@
+"""Tests fuer AMD-GPU-Parser (Windows WDDM & Linux sysfs) und Station-HTTP-Server im Mock-Modus."""
+
+from __future__ import annotations
+
+import json
+import socket
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+from inkling_station import gpu
+from inkling_station.app import Station
+from inkling_station.config import Config
+from inkling_station.setup import Setup
+from inkling_station.supervisor import LogBuffer
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class GpuParserTests(unittest.TestCase):
+    def test_parse_windows_64bit_vram_and_counters(self) -> None:
+        payload = {
+            "adapters": [
+                {"index": 0, "name": "AMD Radeon RX 6800 XT", "mem_total": 16384, "driver": "32.0.21045"},
+                {"index": 1, "name": "AMD Radeon(TM) Graphics", "mem_total": 512, "driver": "32.0.21045"},
+            ],
+            "counters": [
+                {"luid": "luid_0x0_0x1234", "mem_used": 1152, "mem_shared": 120, "util": 4.5},
+                {"luid": "luid_0x0_0x5678", "mem_used": 180, "mem_shared": 40, "util": 1.0},
+            ],
+        }
+        rows = gpu.parse_windows_payload(payload)
+        self.assertEqual(len(rows), 2)
+        chosen = gpu.pick(rows, "6800")
+        self.assertIsNotNone(chosen)
+        assert chosen is not None
+        self.assertEqual(chosen["name"], "AMD Radeon RX 6800 XT")
+        self.assertEqual(chosen["mem_total"], 16384.0)
+        self.assertEqual(chosen["mem_used"], 1152.0)
+        self.assertEqual(chosen["mem_free"], 15232.0)
+
+    def test_linux_amdgpu_sysfs_parser(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dev = Path(td) / "card0" / "device"
+            hw = dev / "hwmon" / "hwmon1"
+            hw.mkdir(parents=True)
+            (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (dev / "device").write_text("0x73bf\n", encoding="utf-8")
+            (dev / "mem_info_vram_total").write_text(str(16 * 1024 ** 3), encoding="utf-8")
+            (dev / "mem_info_vram_used").write_text(str(2 * 1024 ** 3), encoding="utf-8")
+            (dev / "gpu_busy_percent").write_text("73\n", encoding="utf-8")
+            (hw / "temp1_input").write_text("67000\n", encoding="utf-8")
+            (hw / "power1_average").write_text("215000000\n", encoding="utf-8")
+            (hw / "power1_cap").write_text("300000000\n", encoding="utf-8")
+
+            rows = gpu.query_linux_sysfs(Path(td))
+            self.assertEqual(len(rows), 1)
+            card = rows[0]
+            self.assertIn("6800 XT", card["name"])
+            self.assertEqual(card["mem_total"], 16384.0)
+            self.assertEqual(card["mem_free"], 14336.0)
+            self.assertEqual(card["util"], 73.0)
+            self.assertEqual(card["temp"], 67.0)
+            self.assertEqual(card["power"], 215.0)
+
+
+class StationMockIntegrationTests(unittest.TestCase):
+    def test_station_http_api_and_mock_metrics_end_to_end(self) -> None:
+        api_port = _free_port()
+        station_port = _free_port()
+        cfg = Config(
+            preset="iq3-dflash2",
+            api_port=api_port,
+            station_port=station_port,
+            mock=True,
+            open_window=False,
+            register_clients=False,
+        )
+        station = Station(cfg)
+        station.httpd = station.make_server()
+        srv_thread = threading.Thread(target=station.httpd.serve_forever, daemon=True)
+        srv_thread.start()
+        station.start_background()
+        station.supervisor.start("iq3-dflash2")
+        try:
+            # Warte kurz, bis mindestens ein Poll-Sample eintrifft
+            for _ in range(25):
+                station.poll_once()
+                if station.tracker.latest and station.gpu.latest:
+                    break
+                time.sleep(0.1)
+
+            base = f"http://127.0.0.1:{station_port}"
+            with urllib.request.urlopen(base + "/api/ping", timeout=5) as resp:
+                ping = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(ping["app"], "inkling-station")
+
+            with urllib.request.urlopen(base + "/", timeout=5) as resp:
+                html = resp.read().decode("utf-8")
+                self.assertIn("Inkling Station", html)
+                self.assertIn(station.token, html)
+                self.assertIn("Content-Security-Policy", resp.headers)
+
+            with urllib.request.urlopen(base + "/api/state?since=0&log=0&req=0", timeout=5) as resp:
+                state = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(state["state"], "ready")
+            self.assertEqual(state["preset"], "iq3-dflash2")
+            self.assertEqual(state["model"]["id"], "inkling-2-mini")
+            self.assertEqual(state["api"]["slug"], "inkling-amd/inkling-2-mini")
+            self.assertIsNotNone(state["live"])
+            self.assertIsNotNone(state["totals"])
+            self.assertIsNotNone(state["gpu"])
+            self.assertIn("6800 XT", state["gpu"]["name"])
+            self.assertIn("setup", state)
+            self.assertEqual(len(state["totals"]["accept_per_pos"]), 7)
+
+            # /api/bye beacon testen
+            req_bye = urllib.request.Request(f"{base}/api/bye?token={station.token}", data=b"", method="POST")
+            with urllib.request.urlopen(req_bye, timeout=5) as resp:
+                self.assertEqual(resp.status, 204)
+            self.assertGreater(station.bye_at, 0.0)
+
+            # Token-Schutz pruefen (ohne Token -> 403)
+            req_no_tok = urllib.request.Request(base + "/api/stop", data=b"{}", method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_no_tok, timeout=5)
+            self.assertEqual(ctx.exception.code, 403)
+
+            # Mit Token sauber stoppen (async stop thread kurz abwarten)
+            req_stop = urllib.request.Request(
+                base + "/api/stop",
+                data=b"{}",
+                headers={"X-Station-Token": station.token, "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_stop, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+            for _ in range(30):
+                if station.supervisor.state == "stopped":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(station.supervisor.state, "stopped")
+        finally:
+            station.supervisor.stop()
+            station.shutdown()
+
+    def test_setup_reports_needed_for_empty_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Config(preset="iq3-dflash2", models_dir=td, llama_server_bin=str(Path(td) / "missing-server"))
+            setup = Setup(cfg, LogBuffer())
+            state = setup.check("iq3-dflash2")
+            self.assertEqual(state, "needed")
+            snap = setup.snapshot()
+            self.assertEqual(snap["preset"], "iq3-dflash2")
+            self.assertGreater(snap["download_gb"], 11.0)
+            self.assertTrue(any("llama.cpp" in c["label"] for c in snap["checks"]))
+            self.assertTrue(any("Models" in c["label"] and not c["ok"] for c in snap["checks"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
