@@ -1,7 +1,7 @@
-"""Prometheus-/metrics-Parser fuer llama-server (b12905+) -> Live-Speed, Prefix-Cache, Spec-Decode.
+"""Prometheus /metrics parser for llama-server (b12905+) -> live speed, prefix cache, spec-decode stats.
 
-Verifiziert gegen tools/server/server-task.cpp aus ggml-org/llama.cpp b12905.
-Liefert exakt dieselben Live-, Totals- und Request-Strukturen wie Qwen Station.
+Verified against tools/server/server-task.cpp in ggml-org/llama.cpp b12905.
+No proxy sits in the request path: all values come directly from server counter deltas.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ COUNTER_KEYS = (
 
 
 def extract(samples: dict) -> dict:
-    """Flacht die von llama-server --metrics gelieferten Metriken ab."""
+    """Flatten the llama-server --metrics families used by the dashboard."""
     per_pos_raw = _by_label(samples, "position", "llamacpp:spec_decode_num_accepted_tokens_per_pos_total")
     per_pos: dict[int, float] = {}
     for key, value in per_pos_raw.items():
@@ -80,7 +80,7 @@ def extract(samples: dict) -> dict:
     def number(*names: str) -> float:
         return _total(samples, *names) or 0.0
 
-    # llamacpp:prompt_tokens_total zaehlt NUR neu berechnete Prompt-Token (exkl. Cache-Hits).
+    # llamacpp:prompt_tokens_total counts newly evaluated prompt tokens only (excluding cache hits).
     prompt_new = number("llamacpp:prompt_tokens_total")
     prompt_cached = number("llamacpp:prompt_tokens_cached_total")
     return {
@@ -107,7 +107,7 @@ def _ratio(numerator: float, denominator: float) -> float | None:
 
 
 class Tracker:
-    """Verwandelt aufeinanderfolgende /metrics-Snapshots in Live-Raten und Request-Zeilen."""
+    """Turn successive /metrics snapshots into live rates and per-request rows."""
 
     SPEED_WINDOW_SECONDS = 3.0
 

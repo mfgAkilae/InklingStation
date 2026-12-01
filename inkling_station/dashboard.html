@@ -208,7 +208,7 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
   <header class="top">
     <div class="ident">
       <h1 id="title">Inkling 2 Mini</h1>
-      <p id="subtitle">26.4B Looped MoE, DFlash2 + ngram-mod on the RX 6800 XT</p>
+      <p id="subtitle">26.4B Looped MoE, DFlash2 + ngram-mod on CUDA / Vulkan</p>
     </div>
     <div class="status" id="status" data-tone="off" role="status" aria-live="polite">
       <svg aria-hidden="true"><use id="statusIcon" href="#i-off"/></svg>
@@ -270,7 +270,7 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
       <div class="clients" id="clients"></div>
       <ol class="how">
         <li>In T3 Code, choose <b>OpenCode</b> or <b>Pi</b> as the provider.</li>
-        <li>Select the model <code id="slug">inkling-amd/inkling-2-mini</code>. If Pi does not list it, open Settings, Providers, Pi and add it as a custom model with exactly this slug.</li>
+        <li>Select the model <code id="slug">inkling/inkling-2-mini</code>. If Pi does not list it, open Settings, Providers, Pi and add it as a custom model with exactly this slug.</li>
         <li>Reasoning effort supports all 7 native levels: <code>none</code>, <code>minimal</code>, <code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code> and <code>max</code>.</li>
       </ol>
     </section>
@@ -378,15 +378,15 @@ function render() {
   setStatus(tone, iconName, label, detail);
   document.title = `${label} · Inkling Station`;
   $("title").textContent = s.model.title;
-  const preset = s.presets[s.preset];
   const backend = (s.facts && s.facts.backend) ? s.facts.backend : s.station.backend;
+  const gpuShort = s.gpu ? ` on ${s.gpu.name.replace("NVIDIA GeForce ", "").replace("AMD Radeon ", "Radeon ")}` : "";
   const build = s.station.llama_cpp_tag ? `, llama.cpp ${s.station.llama_cpp_tag} (${backend})` : "";
   const kv = `${s.model.kv_k}/${s.model.kv_v} KV`;
-  $("subtitle").textContent = `26.4B Looped MoE, ${kv}, ${nf0.format(s.model.context)} tokens of context${build}`;
+  $("subtitle").textContent = `26.4B Looped MoE, ${kv}, ${nf0.format(s.model.context)} tokens of context${gpuShort}${build}`;
   $("baseUrl").textContent = s.api.base_url;
   $("modelId").textContent = s.api.model;
   $("specTag").textContent = s.model.spec_type || "none";
-  $("slug").textContent = s.api.slug || "inkling-amd/inkling-2-mini";
+  $("slug").textContent = s.api.slug || "inkling/inkling-2-mini";
   $("mockTag").hidden = !s.station.mock;
   $("warnline").hidden = !s.warning;
   $("warnText").textContent = s.warning || "";
@@ -470,7 +470,7 @@ function renderLadder(s) {
   $("elapsed").textContent = duration(elapsed);
   $("eta").textContent = elapsed <= typical * 1.6
     ? `Loading Inkling 2 Mini to GPU VRAM, usually about ${Math.round(typical)} seconds`
-    : "Still loading tensors or compiling Vulkan shaders (first run can take longer).";
+    : "Still loading tensors or warming up GPU kernels (first run can take longer).";
   let done = 0;
   $("steps").innerHTML = s.phases.map((phase) => {
     let time = "";
@@ -490,21 +490,22 @@ function renderNotice(s) {
   let html = "";
   const checks = (s.preflight || []).map((c) => `<li class="${c.ok ? "ok" : "no"}">${icon(c.ok ? "check" : "x")}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`).join("");
   const setup = s.setup || {};
-  if (setup.state === "checking") html = `<h2>Checking the installation</h2><p>Inkling Station checks llama.cpp ${esc(s.station.llama_cpp_tag)} and the selected Inkling 2 Mini preset.</p>`;
+  if (setup.state === "checking") html = `<h2>Checking the installation</h2><p>Inkling Station checks your GPU, llama.cpp ${esc(s.station.llama_cpp_tag)} and the selected Inkling 2 Mini preset.</p>`;
   else if (setup.state === "needed") {
     const blocked = (setup.checks || []).some((c) => c.blocking && !c.ok);
     const needs = (setup.checks || []).map((c) => { const kind = !c.ok ? "no" : c.warn ? "warn" : "ok";
       return `<li class="${kind}">${icon({ ok: "check", warn: "warn", no: "x" }[kind])}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`; }).join("");
     const presetInfo = s.presets[s.preset] || {};
+    const runtimeDesc = setup.backend_label || `llama.cpp ${s.station.llama_cpp_tag} (${s.station.backend})`;
     html = `<h2>Set up Inkling Station</h2>
-      <p>Downloads native <b>llama.cpp ${esc(s.station.llama_cpp_tag)} (Vulkan)</b> and the mainline GGUF files for <b>${esc(presetInfo.label || s.preset)}</b>. Runs directly on Windows or Linux — no WSL needed.</p>
+      <p>Downloads native <b>${esc(runtimeDesc)}</b> and the mainline GGUF files for <b>${esc(presetInfo.label || s.preset)}</b>. Runs directly on Windows or Linux — no WSL needed.</p>
       <ul class="facts"><li><b>Download:</b> about ${nf1.format(setup.download_gb || presetInfo.download_gb || 12)} GB (resumable if interrupted)</li>
         <li><b>Disk space:</b> at least ${setup.min_free_gb || 18} GB free recommended</li>
         <li><b>Target layout:</b> automatically pulls <code>Mainline_Support/*.gguf_file</code> and pairs it with the verified drafter</li></ul>
       <ul>${needs}</ul>
       <div class="field"><label for="setupLocation">Folder for the model files</label>
         <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location || "")}">
-        <small>A fast local SSD gives the shortest load times (typically 15–25 seconds).</small></div>
+        <small>A fast local SSD gives the shortest load times (typically 10–25 seconds).</small></div>
       <p class="setup-error" id="setupStartError" role="alert" style="margin:12px 0 0" hidden></p>
       <div class="actions"><button class="btn primary" data-act="setup"${blocked ? " disabled" : ""}>Set up</button>
         <button class="btn" data-act="setup-check">Check again</button></div>`;
@@ -522,7 +523,7 @@ function renderNotice(s) {
     html = `<h2>${esc(error.title)}</h2><p>${esc(error.detail)}</p>` + (error.raw ? `<pre>${esc(error.raw)}</pre>` : "")
       + `<p>The full output is in the server log below.</p><div class="actions"><button class="btn primary" data-act="start">Restart</button></div>`;
   } else {
-    html = `<h2>The model is stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Choose a preset above and start. Loading takes about 20 seconds on an SSD.</p>
+    html = `<h2>The model is stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Choose a preset above and start. Loading takes about 15–25 seconds on an SSD.</p>
       <div class="actions"><button class="btn primary" data-act="start">Start</button></div>`;
   }
   const notice = $("notice");
@@ -586,7 +587,7 @@ function renderGpu(s) {
   const from = s.now - 300;
   const series = (key) => store.samples.filter((p) => p.t >= from).map((p) => ({ t: p.t, v: p[key] }));
   lineChart($("utilChart"), series("util"), { from, to: s.now, unit: "%", fixedMax: 100 });
-  lineChart($("powerChart"), series("power"), { from, to: s.now, unit: "W", minMax: (g && g.power_limit) || 300 });
+  lineChart($("powerChart"), series("power"), { from, to: s.now, unit: "W", minMax: (g && g.power_limit) || 400 });
   lineChart($("tempChart"), series("temp"), { from, to: s.now, unit: "°C", minMax: 95 });
 }
 
@@ -614,8 +615,9 @@ function renderTiles(s) {
     t.accept_rate == null ? (s.model.spec_type === "none" ? "speculative decoding off" : "no draft rounds yet") : `${nf0.format(t.accept_rate * 100)}% of draft tokens accepted`);
   const pf = (last && last.prefill_tps != null) ? last.prefill_tps : t.prefill_tps_avg;
   const deferred = t.deferred || 0;
+  const backend = (s.facts && s.facts.backend) || s.station.backend;
   tile("tilePrefill", pf == null ? null : nf0.format(pf), "tok/s",
-    deferred ? `${deferred} request(s) deferred in queue` : "prompt processing rate (Vulkan/ROCm)", deferred ? "warn" : "");
+    deferred ? `${deferred} request(s) deferred in queue` : `prompt processing rate (${backend})`, deferred ? "warn" : "");
 }
 
 function renderRequests(s) {

@@ -1,7 +1,6 @@
-"""Mock-Server fuer Entwicklung & Unit-Tests ohne echte RX 6800 XT.
+"""Mock server for development and unit tests without a GPU or downloaded checkpoints.
 
-Emuliert einen laufenden llama-server b12905 inkl. /health, /metrics (llamacpp:*) und /v1/models
-mit exakt derselben Zustands- und Telemetriestruktur wie Supervisor.
+Emulates a live llama-server b12905 instance (/health, /metrics with llamacpp:* counters, /v1/models).
 """
 
 from __future__ import annotations
@@ -22,6 +21,7 @@ class MockEngine:
         self.log = LogBuffer()
         self.state = "idle"
         self.preset = config.preset
+        self.backend = "cuda" if "32g" in config.preset else "vulkan"
         self.context = PRESETS[config.preset]["context"]
         self.kv_k = PRESETS[config.preset]["kv_k"]
         self.kv_v = PRESETS[config.preset]["kv_v"]
@@ -30,7 +30,7 @@ class MockEngine:
         self.warnings: list[str] = []
         self.preflight: list[dict] = []
         self.gpu_processes: list[dict] = []
-        self.facts: dict = {"llama_build": LLAMA_CPP_TAG, "kv_tokens": self.context, "backend": "vulkan (mock)"}
+        self.facts: dict = {"llama_build": LLAMA_CPP_TAG, "kv_tokens": self.context, "backend": f"{self.backend} (mock)"}
         self.clients: dict = {}
         self.external = False
         self.generation = 0
@@ -52,6 +52,7 @@ class MockEngine:
         return {
             "state": self.state,
             "preset": self.preset,
+            "backend": self.backend,
             "context": self.context,
             "kv_k": self.kv_k,
             "kv_v": self.kv_v,
@@ -91,10 +92,12 @@ class MockEngine:
     def start(self, preset_name: str | None = None, force: bool = False) -> bool:
         if preset_name and preset_name in PRESETS:
             self.preset = preset_name
+            self.backend = "cuda" if "32g" in preset_name else "vulkan"
             self.context = PRESETS[preset_name]["context"]
             self.kv_k = PRESETS[preset_name]["kv_k"]
             self.kv_v = PRESETS[preset_name]["kv_v"]
             self.facts["kv_tokens"] = self.context
+            self.facts["backend"] = f"{self.backend} (mock)"
         if self.state == "ready":
             return False
         self.generation += 1
@@ -103,7 +106,7 @@ class MockEngine:
         self._start_http()
         self.state = "ready"
         self.ready_at = time.time()
-        self.log.add("=== Mock llama-server ready (simulates RX 6800 XT + Inkling 2 Mini DFlash2).", "step")
+        self.log.add(f"=== Mock llama-server ready ({self.preset}, {self.backend}).", "step")
         self._sim_thread = threading.Thread(target=self._simulate, daemon=True)
         self._sim_thread.start()
         return True
@@ -122,15 +125,17 @@ class MockEngine:
 
     def _simulate(self) -> None:
         tick = 0
+        pace = 240 if "32g" in self.preset else 108
         while not self._stop.is_set():
             tick += 1
             if tick % 10 < 7:
-                self._gen_tokens += 108
-                self._drafts += 24
-                self._draft_tokens += 24 * 7
+                self._gen_tokens += pace
+                drafts = 48 if "32g" in self.preset else 24
+                self._drafts += drafts
+                self._draft_tokens += drafts * 7
                 rates = (0.86, 0.74, 0.62, 0.51, 0.42, 0.34, 0.27)
                 for idx, r in enumerate(rates):
-                    inc = int(round(24 * r))
+                    inc = int(round(drafts * r))
                     self._per_pos[idx] += inc
                     self._accepted += inc
             elif tick % 10 == 7:
@@ -141,19 +146,21 @@ class MockEngine:
     def _render_metrics(self) -> str:
         elapsed = max(1.0, time.time() - self._t0)
         running = 1 if int(elapsed) % 10 < 7 else 0
+        base_tps = 240.0 if "32g" in self.preset else 106.0
+        pf_tps = 2900.0 if "32g" in self.preset else 780.0
         lines = [
             f"llamacpp:prompt_tokens_total {self._prompt_new}",
             f"llamacpp:prompt_tokens_cached_total {self._prompt_cached}",
-            f"llamacpp:prompt_seconds_total {round(self._prompt_new / 780.0, 3)}",
+            f"llamacpp:prompt_seconds_total {round(self._prompt_new / pf_tps, 3)}",
             f"llamacpp:tokens_predicted_total {self._gen_tokens}",
-            f"llamacpp:tokens_predicted_seconds_total {round(self._gen_tokens / 106.0, 3)}",
+            f"llamacpp:tokens_predicted_seconds_total {round(self._gen_tokens / base_tps, 3)}",
             f"llamacpp:n_decode_total {max(1, self._drafts)}",
             f"llamacpp:n_tokens_max {min(self.context, 24500)}",
             f"llamacpp:spec_decode_num_drafts_total {self._drafts}",
             f"llamacpp:spec_decode_num_draft_tokens_total {self._draft_tokens}",
             f"llamacpp:spec_decode_num_accepted_tokens_total {self._accepted}",
-            "llamacpp:prompt_tokens_seconds 780.0",
-            f"llamacpp:predicted_tokens_seconds {round(104.0 + 10.0 * math.sin(elapsed), 1)}",
+            f"llamacpp:prompt_tokens_seconds {pf_tps}",
+            f"llamacpp:predicted_tokens_seconds {round(base_tps + 10.0 * math.sin(elapsed), 1)}",
             f"llamacpp:requests_processing {running}",
             "llamacpp:requests_deferred 0",
         ]
@@ -198,7 +205,8 @@ class MockEngine:
 
 
 class MockGpuMonitor:
-    def __init__(self) -> None:
+    def __init__(self, preset: str = "iq3-dflash2") -> None:
+        self.preset = preset
         self.error: str | None = None
         self.latest: dict | None = None
         self._stop = threading.Event()
@@ -212,18 +220,20 @@ class MockGpuMonitor:
 
     def _run(self) -> None:
         t0 = time.time()
+        is_5090 = "32g" in self.preset
         while not self._stop.is_set():
             dt = time.time() - t0
             self.latest = {
                 "index": 0,
-                "name": "AMD Radeon RX 6800 XT (Mock)",
+                "name": "NVIDIA GeForce RTX 5090 (Mock)" if is_5090 else "AMD Radeon RX 6800 XT (Mock)",
+                "vendor": "nvidia" if is_5090 else "amd",
                 "util": round(88.0 + 6.0 * math.sin(dt / 2.0), 1),
-                "mem_used": 13420.0,
-                "mem_total": 16384.0,
-                "mem_free": 2964.0,
-                "power": round(215.0 + 18.0 * math.sin(dt / 3.0), 1),
-                "power_limit": 300.0,
-                "temp": round(68.0 + 2.0 * math.sin(dt / 5.0), 1),
+                "mem_used": 23800.0 if is_5090 else 13420.0,
+                "mem_total": 32607.0 if is_5090 else 16384.0,
+                "mem_free": 8807.0 if is_5090 else 2964.0,
+                "power": round((310.0 if is_5090 else 215.0) + 18.0 * math.sin(dt / 3.0), 1),
+                "power_limit": 400.0 if is_5090 else 300.0,
+                "temp": round(66.0 + 2.0 * math.sin(dt / 5.0), 1),
                 "fan": 45.0,
                 "source": "mock",
                 "t": round(time.time(), 3),

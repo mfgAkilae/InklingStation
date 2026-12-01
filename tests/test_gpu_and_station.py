@@ -1,4 +1,4 @@
-"""Tests fuer AMD-GPU-Parser (Windows WDDM & Linux sysfs) und Station-HTTP-Server im Mock-Modus."""
+"""Tests for NVIDIA & AMD GPU parsers (nvidia-smi, Windows WDDM, Linux sysfs) and mock Station HTTP server."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -25,6 +26,28 @@ def _free_port() -> int:
 
 
 class GpuParserTests(unittest.TestCase):
+    def test_parse_nvidia_line_and_pick_strongest_discrete_gpu(self) -> None:
+        rtx5090 = gpu.parse_nvidia_line("0, NVIDIA GeForce RTX 5090, 42, 18400, 32607, 14207, 310.5, 575.0, 58, 35")
+        rtx3080ti = gpu.parse_nvidia_line("1, NVIDIA GeForce RTX 3080 Ti, 0, 512, 12288, 11776, 25.0, 350.0, 38, 0")
+        igpu = {"index": 2, "name": "AMD Radeon(TM) Graphics", "vendor": "amd", "mem_total": 8192.0, "mem_used": 200.0, "mem_free": 7992.0}
+        self.assertIsNotNone(rtx5090)
+        self.assertIsNotNone(rtx3080ti)
+        assert rtx5090 is not None and rtx3080ti is not None
+        self.assertEqual(rtx5090["vendor"], "nvidia")
+        self.assertEqual(gpu.short_name(rtx5090), "RTX 5090")
+
+        rows = [igpu, rtx3080ti, rtx5090]
+        # Default pick (empty filter) selects the strongest discrete GPU (RTX 5090)
+        best = gpu.pick(rows, "")
+        self.assertIsNotNone(best)
+        assert best is not None
+        self.assertEqual(best["name"], "NVIDIA GeForce RTX 5090")
+        # Explicit filter selects the requested GPU
+        explicit = gpu.pick(rows, "3080")
+        self.assertIsNotNone(explicit)
+        assert explicit is not None
+        self.assertEqual(explicit["name"], "NVIDIA GeForce RTX 3080 Ti")
+
     def test_parse_windows_64bit_vram_and_counters(self) -> None:
         payload = {
             "adapters": [
@@ -77,6 +100,7 @@ class StationMockIntegrationTests(unittest.TestCase):
         station_port = _free_port()
         cfg = Config(
             preset="iq3-dflash2",
+            preset_explicit=True,
             api_port=api_port,
             station_port=station_port,
             mock=True,
@@ -90,7 +114,7 @@ class StationMockIntegrationTests(unittest.TestCase):
         station.start_background()
         station.supervisor.start("iq3-dflash2")
         try:
-            # Warte kurz, bis mindestens ein Poll-Sample eintrifft
+            # Wait briefly until at least one poll sample arrives
             for _ in range(25):
                 station.poll_once()
                 if station.tracker.latest and station.gpu.latest:
@@ -113,7 +137,7 @@ class StationMockIntegrationTests(unittest.TestCase):
             self.assertEqual(state["state"], "ready")
             self.assertEqual(state["preset"], "iq3-dflash2")
             self.assertEqual(state["model"]["id"], "inkling-2-mini")
-            self.assertEqual(state["api"]["slug"], "inkling-amd/inkling-2-mini")
+            self.assertEqual(state["api"]["slug"], "inkling/inkling-2-mini")
             self.assertIsNotNone(state["live"])
             self.assertIsNotNone(state["totals"])
             self.assertIsNotNone(state["gpu"])
@@ -121,19 +145,19 @@ class StationMockIntegrationTests(unittest.TestCase):
             self.assertIn("setup", state)
             self.assertEqual(len(state["totals"]["accept_per_pos"]), 7)
 
-            # /api/bye beacon testen
+            # Test /api/bye beacon
             req_bye = urllib.request.Request(f"{base}/api/bye?token={station.token}", data=b"", method="POST")
             with urllib.request.urlopen(req_bye, timeout=5) as resp:
                 self.assertEqual(resp.status, 204)
             self.assertGreater(station.bye_at, 0.0)
 
-            # Token-Schutz pruefen (ohne Token -> 403)
+            # Verify token guard (missing token -> 403)
             req_no_tok = urllib.request.Request(base + "/api/stop", data=b"{}", method="POST")
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(req_no_tok, timeout=5)
             self.assertEqual(ctx.exception.code, 403)
 
-            # Mit Token sauber stoppen (async stop thread kurz abwarten)
+            # Cleanly stop with token (wait briefly for async stop thread)
             req_stop = urllib.request.Request(
                 base + "/api/stop",
                 data=b"{}",
@@ -151,9 +175,50 @@ class StationMockIntegrationTests(unittest.TestCase):
             station.supervisor.stop()
             station.shutdown()
 
+    def test_station_mock_rtx5090_preset_simulates_nvidia_cuda(self) -> None:
+        api_port = _free_port()
+        station_port = _free_port()
+        cfg = Config(
+            preset="q4xl-dflash2-32g",
+            preset_explicit=True,
+            api_port=api_port,
+            station_port=station_port,
+            mock=True,
+            open_window=False,
+            register_clients=False,
+        )
+        station = Station(cfg)
+        station.httpd = station.make_server()
+        srv_thread = threading.Thread(target=station.httpd.serve_forever, daemon=True)
+        srv_thread.start()
+        station.start_background()
+        station.supervisor.start("q4xl-dflash2-32g")
+        try:
+            for _ in range(25):
+                station.poll_once()
+                if station.tracker.latest and station.gpu.latest:
+                    break
+                time.sleep(0.1)
+
+            base = f"http://127.0.0.1:{station_port}"
+            with urllib.request.urlopen(base + "/api/state?since=0&log=0&req=0", timeout=5) as resp:
+                state = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(state["preset"], "q4xl-dflash2-32g")
+            self.assertEqual(state["backend"], "cuda")
+            self.assertIn("RTX 5090", state["gpu"]["name"])
+            self.assertEqual(state["gpu"]["mem_total"], 32607.0)
+        finally:
+            station.supervisor.stop()
+            station.shutdown()
+
     def test_setup_reports_needed_for_empty_folder(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            cfg = Config(preset="iq3-dflash2", models_dir=td, llama_server_bin=str(Path(td) / "missing-server"))
+            cfg = Config(
+                preset="iq3-dflash2",
+                preset_explicit=True,
+                models_dir=td,
+                llama_server_bin=str(Path(td) / "missing-server"),
+            )
             setup = Setup(cfg, LogBuffer())
             state = setup.check("iq3-dflash2")
             self.assertEqual(state, "needed")

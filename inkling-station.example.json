@@ -1,6 +1,5 @@
 {
-  "preset": "iq3-dflash2",
-  "backend": "vulkan",
+  "backend": "auto",
   "api_port": 8001,
   "station_port": 8011,
   "close_action": "stop",

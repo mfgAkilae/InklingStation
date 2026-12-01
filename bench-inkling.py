@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Coding- & Agent-Benchmark-Harness fuer Inkling 2 Mini auf llama-server (b12905+).
+"""Coding and agent benchmark harness for Inkling 2 Mini on llama-server (b12905+).
 
-Misst alle vier fuer lokales Agentic Coding entscheidenden Disziplinen:
-1. Sanity- & Loop-Pruefung (erkennt sofort falsches GGUF-Layout / alte Builds / Endlosschleifen)
-2. Short Code Decode (Greedy + Inkling-Default T=1.0, top_p=1.0)
-3. Code-Edit / Refactoring (misst den realen ngram-mod + DFlash2/DSpark Boost auf Code-Aenderungen)
-4. Cold Prefill + Warm Prefix-Cache Tool-Turn (16K/32K Kontext + Folge-Turn nach Tool-Result)
+Measures the four workloads that matter most for local agentic coding:
+1. Sanity and repetition-loop check (catches wrong GGUF layout or outdated builds immediately)
+2. Short code generation (greedy vs. Inkling default sampling T=1.0, top_p=1.0)
+3. Code edit / refactoring (measures real ngram-mod + DFlash2/DSpark draft acceptance on edits)
+4. Cold prefill + warm prefix-cache tool turn (16K/32K/64K context + follow-up turn)
 
-Aufruf:
+Usage:
+  python bench-inkling.py --label rtx5090-q4xl-dflash2 --ctx-probe 32768
   python bench-inkling.py --label rx6800xt-iq3-dflash2 --ctx-probe 16384
 """
 
@@ -78,7 +79,7 @@ def fetch_metrics(base: str) -> dict:
 
 
 def make_code_context(approx_tokens: int) -> str:
-    """Erzeugt deterministischen, quelltextaehnlichen Langkontext (~4 Zeichen/Token)."""
+    """Generate deterministic code-like long context (~4 chars/token)."""
     block = (
         "def compute_window_score_{i}(entries: list[dict], threshold: float = 0.75) -> dict:\n"
         "    matched = [e['id'] for e in entries if e.get('score', 0.0) >= threshold]\n"
@@ -94,7 +95,7 @@ def make_code_context(approx_tokens: int) -> str:
         chunks.append(part)
         size += len(part)
         idx += 1
-    chunks.append("TARGET_SENTINEL_VALUE = 'INKLING-6800XT-OK-42'\n")
+    chunks.append("TARGET_SENTINEL_VALUE = 'INKLING-STATION-OK-42'\n")
     return "".join(chunks)
 
 
@@ -154,7 +155,7 @@ def stream_chat(base: str, model: str, messages: list[dict], *, max_tokens: int,
     decode_s = max(0.001, t_end - (t_first or t0))
     answer = "".join(content)
 
-    # Einfacher Gibberish-/Loop-Check (erkennt falsches GGUF-Layout / alte Builds)
+    # Simple gibberish/repetition-loop detector (catches wrong GGUF layouts or old llama.cpp builds)
     repeated_loop = bool(re.search(r"(.{12,})\1{4,}", answer))
 
     return {
@@ -175,13 +176,13 @@ def stream_chat(base: str, model: str, messages: list[dict], *, max_tokens: int,
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Benchmark-Harness fuer Inkling 2 Mini auf RX 6800 XT")
-    ap.add_argument("--base", default="http://127.0.0.1:8001", help="Basis-URL des llama-server")
-    ap.add_argument("--model", default="inkling-2-mini", help="Model-ID")
-    ap.add_argument("--label", default="rx6800xt-run", help="Name des Messlaufs")
-    ap.add_argument("--ctx-probe", type=int, default=16384, help="Groesse des Cold/Warm-Prefill-Prompts (Tokens)")
-    ap.add_argument("--effort", default="none", help="reasoning_effort fuer die Speed-Probes (Standard: none)")
-    ap.add_argument("--out", default="", help="Ausgabe-JSON (Standard: logs/bench-<label>.json)")
+    ap = argparse.ArgumentParser(description="Benchmark harness for Inkling 2 Mini on llama-server")
+    ap.add_argument("--base", default="http://127.0.0.1:8001", help="Base URL of llama-server")
+    ap.add_argument("--model", default="inkling-2-mini", help="Model ID")
+    ap.add_argument("--label", default="inkling-run", help="Benchmark run label")
+    ap.add_argument("--ctx-probe", type=int, default=16384, help="Token size for cold/warm prefill probe")
+    ap.add_argument("--effort", default="none", help="reasoning_effort for speed probes (default: none)")
+    ap.add_argument("--out", default="", help="Output JSON path (default: logs/bench-<label>.json)")
     args = ap.parse_args()
 
     out_path = Path(args.out) if args.out else Path("logs") / f"bench-{args.label}-{time.strftime('%Y%m%d-%H%M%S')}.json"
@@ -197,18 +198,18 @@ def main() -> int:
               f"tpr={row['tokens_per_round']}  loop={row['loop_warning']}", flush=True)
         return rep
 
-    print(f"=== Inkling 2 Mini Benchmark ({args.label}) gegen {args.base}", flush=True)
+    print(f"=== Inkling 2 Mini Benchmark ({args.label}) against {args.base}", flush=True)
 
-    # 1. Warmup + Sanity-Check
+    # 1. Warmup + sanity check
     sanity = stream_chat(
         args.base, args.model,
         [{"role": "user", "content": "Reply with exactly: OK-INKLING-2-MINI"}],
         max_tokens=32, temperature=0.0, reasoning_effort="none",
     )
     if "OK-INKLING" not in sanity["answer_full"] or sanity["loop_warning"]:
-        print(f"WARNUNG: Sanity-Check auffaellig: {sanity['answer_head']!r}", flush=True)
+        print(f"WARNING: sanity check unexpected: {sanity['answer_head']!r}", flush=True)
 
-    # 2. Short Code Generation (Greedy vs Default Sampling)
+    # 2. Short code generation (greedy vs default sampling)
     short_prompt = (
         "Write a self-contained Python module implementing an LRU+LFU hybrid cache with TTL expiry, "
         "type hints, and 5 unit tests using unittest. Output clean code only."
@@ -222,7 +223,7 @@ def main() -> int:
         max_tokens=512, temperature=1.0, top_p=1.0, reasoning_effort=args.effort,
     ))
 
-    # 3. Code-Edit / Refactoring (zeigt den ngram-mod + DFlash2/DSpark Effekt)
+    # 3. Code edit / refactoring (measures ngram-mod + DFlash2/DSpark speedup on edits)
     edit_prompt = (
         "Refactor the following Python code to add thread-safety with threading.RLock and a stats() method "
         "returning hit_rate and eviction_count. Preserve all existing methods and signatures and print the full updated file:\n\n"
@@ -233,7 +234,7 @@ def main() -> int:
         max_tokens=600, temperature=0.0, reasoning_effort=args.effort,
     ))
 
-    # 4. Cold Prefill + Warm Tool-Turn Reuse (SWA-1024 + Prefix-Checkpoint Test)
+    # 4. Cold prefill + warm tool-turn reuse (SWA-1024 + prefix checkpoint test)
     if args.ctx_probe > 0:
         big_code = make_code_context(args.ctx_probe)
         sys_msg = {"role": "system", "content": "You are a precise code analysis assistant."}
@@ -242,11 +243,11 @@ def main() -> int:
             args.base, args.model, [sys_msg, user_1],
             max_tokens=96, temperature=0.0, reasoning_effort="none",
         ))
-        # Folgeturn mit identischem Prefix + kurzem neuen Tool-Result / Rueckfrage
+        # Follow-up turn sharing the exact prefix plus a short tool-style follow-up
         warm_msgs = [
             sys_msg,
             user_1,
-            {"role": "assistant", "content": cold["answer_full"] or "INKLING-6800XT-OK-42"},
+            {"role": "assistant", "content": cold["answer_full"] or "INKLING-STATION-OK-42"},
             {"role": "user", "content": "Now write a 25-line Python helper that aggregates the return dicts of compute_window_score_0..9."},
         ]
         record(f"warm-turn-{args.ctx_probe // 1024}k", stream_chat(
@@ -266,16 +267,16 @@ def main() -> int:
 
     md_path = out_path.with_suffix(".md")
     lines = [
-        f"# Inkling 2 Mini Benchmark – {args.label}",
+        f"# Inkling 2 Mini Benchmark - {args.label}",
         "",
-        f"Zeitpunkt: `{payload['timestamp']}` · Server: `{args.base}` · Modell: `{args.model}`",
+        f"Timestamp: `{payload['timestamp']}` · Server: `{args.base}` · Model: `{args.model}`",
         "",
-        "| Test | Prompt (neu + Cache) | Output | TTFT (s) | Prefill (tok/s) | Decode (tok/s) | Tok/Runde | Akzeptanz |",
+        "| Test | Prompt (new + cached) | Output | TTFT (s) | Prefill (tok/s) | Decode (tok/s) | Tok/round | Acceptance |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:
         acc = "-" if r["draft_acceptance"] is None else f"{r['draft_acceptance'] * 100:.0f} %"
-        tpr = "-" if r["tokens_per_round"] is None else f"{r['tokens_per_round']:.2f}×"
+        tpr = "-" if r["tokens_per_round"] is None else f"{r['tokens_per_round']:.2f}x"
         pf = "-" if r["prefill_tok_s"] is None else f"{r['prefill_tok_s']:.1f}"
         dec = "-" if r["decode_tok_s"] is None else f"{r['decode_tok_s']:.1f}"
         lines.append(
@@ -283,7 +284,7 @@ def main() -> int:
             f"| {r['ttft_s']} | {pf} | {dec} | {tpr} | {acc} |"
         )
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"=== Gespeichert: {out_path} und {md_path}", flush=True)
+    print(f"=== Saved: {out_path} and {md_path}", flush=True)
     return 0
 
 

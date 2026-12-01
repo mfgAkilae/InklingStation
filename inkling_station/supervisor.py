@@ -1,7 +1,7 @@
-"""Startet, ueberwacht und stoppt den nativen llama-server fuer Inkling 2 Mini (Windows & Linux).
+"""Start, supervise and stop the native llama-server process for Inkling 2 Mini (CUDA, Vulkan or ROCm).
 
-Zustandsmaschine und Telemetrie-Schema sind 1:1 an Qwen Station angelehnt:
-idle | stopped | preflight | starting | ready | stopping | blocked | failed.
+Handles single-GPU pinning on multi-GPU hosts (e.g. RTX 5090 + RTX 3080 Ti) via
+CUDA_DEVICE_ORDER=PCI_BUS_ID, CUDA_VISIBLE_DEVICES and --split-mode none --main-gpu 0.
 """
 
 from __future__ import annotations
@@ -20,23 +20,30 @@ from collections import deque
 from pathlib import Path
 
 from . import clients, gpu, provision
-from .config import ARTIFACTS, LLAMA_CPP_TAG, MODEL_ID, PRESETS, Config, fit_context
+from .config import (
+    ARTIFACTS,
+    LLAMA_CPP_TAG,
+    MODEL_ID,
+    PRESETS,
+    Config,
+    fit_context,
+    preset_weights_gib,
+    resolve_backend,
+)
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _POLL_NOISE = re.compile(r'"GET /(?:metrics|health|slots) HTTP')
 
-# key, label, log marker that opens the phase, typical seconds on an RX 6800 XT SSD
 PHASES = (
     ("prepare", "Check requirements & VRAM", None, 2),
-    ("weights", "Load Inkling 2 Mini weights to GPU", re.compile(r"llama_model_load_from_file|load_tensors"), 16),
+    ("weights", "Load Inkling 2 Mini weights to GPU", re.compile(r"llama_model_load_from_file|load_tensors"), 14),
     ("drafter", "Load speculative drafter", re.compile(r"draft|speculative|dflash|dspark", re.I), 3),
     ("kv", "Allocate KV cache & SWA checkpoints", re.compile(r"llama_kv_cache|kv_self|context_size|n_ctx"), 3),
     ("api", "Start OpenAI-compatible API", re.compile(r"server is listening on|HTTP server listening|all slots are idle"), 2),
 )
 
 _READY_RE = re.compile(r"server is listening on|HTTP server listening|all slots are idle", re.I)
-_FACT_BUILD = re.compile(r"version:\s*\d+\s*\(([0-9a-f]+)\)|build\s*=\s*(\d+)", re.I)
 _FACT_CTX = re.compile(r"\bn_ctx\s*=\s*(\d+)")
 
 _HINTS = (
@@ -44,10 +51,12 @@ _HINTS = (
      "Inkling 2 Mini DFlash2 requires llama.cpp >= b12905 (PR #33073) and the updated maternion drafter (200,058 vocab)."),
     (re.compile(r"markov_w1\.weight.*wrong shape", re.I),
      "Wrong DSpark file format: mainline llama.cpp requires Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file."),
-    (re.compile(r"out of memory|failed to allocate|VK_ERROR_OUT_OF_DEVICE_MEMORY|hipErrorOutOfMemory", re.I),
-     "Not enough free VRAM on the GPU. Close other GPU apps or pick a smaller preset (e.g. iq2-128k-dflash2)."),
+    (re.compile(r"out of memory|failed to allocate|VK_ERROR_OUT_OF_DEVICE_MEMORY|hipErrorOutOfMemory|CUDA error: out of memory", re.I),
+     "Not enough free VRAM on the GPU. Close other GPU apps or pick a smaller preset."),
+    (re.compile(r"CUDA driver version is insufficient|cublas.*not found|cudart.*not found", re.I),
+     "CUDA 13.5 runtime mismatch: update your NVIDIA driver or switch to --backend vulkan."),
     (re.compile(r"DeviceLostError|VK_ERROR_DEVICE_LOST", re.I),
-     "Vulkan driver timeout (TDR). Update AMD Adrenalin drivers or lower ubatch-size."),
+     "Vulkan driver timeout (TDR). Update your GPU driver or lower ubatch-size."),
     (re.compile(r"address already in use|bind.*failed", re.I),
      "The API port is already in use."),
 )
@@ -121,8 +130,11 @@ def build_command(
     context: int,
     kv_k: str,
     kv_v: str,
+    backend: str | None = None,
+    gpu_index: int | None = None,
 ) -> tuple[list[str], dict[str, str]]:
-    """Erzeugt die exakt auf llama.cpp b12905 verifizierte llama-server-Kommandozeile."""
+    """Build the verified llama.cpp b12905 llama-server command line and environment."""
+    resolved_backend = backend or ("vulkan" if config.backend == "auto" else config.backend)
     preset = PRESETS[preset_name]
     models_dir = config.resolved_models_dir()
     target_path = models_dir / ARTIFACTS[preset["target"]]["local"]
@@ -137,16 +149,18 @@ def build_command(
         "--ctx-size", str(context),
         "--parallel", str(preset["max_seqs"]),
         "--n-gpu-layers", "99",
+        "--split-mode", "none",
+        "--main-gpu", "0",
         "--flash-attn", "on",
         "--cache-type-k", kv_k,
         "--cache-type-v", kv_v,
         "--batch-size", str(preset["batch_size"]),
         "--ubatch-size", str(preset["ubatch_size"]),
-        # Prefix-Cache & SWA-1024-Checkpoints im Host-RAM (entscheidend fuer schnelle Tool-Turns!)
+        # Host-RAM prefix cache and SWA-1024 checkpoints for fast warm tool turns
         "--cache-ram", str(config.cache_ram_mib),
         "--ctx-checkpoints", str(config.ctx_checkpoints),
         "--checkpoint-min-step", str(config.checkpoint_min_step),
-        # Inkling-2-Mini Template, Reasoning & empfohlene Sampling-Defaults (keine Truncation)
+        # Inkling 2 Mini template, reasoning and recommended untruncated sampling defaults
         "--jinja",
         "--reasoning", "on",
         "--reasoning-effort", config.reasoning_effort,
@@ -180,19 +194,28 @@ def build_command(
         cmd += shlex.split(config.extra_args.strip())
 
     env = dict(os.environ)
-    if config.backend == "rocm" and sys.platform != "win32":
+    if resolved_backend == "cuda":
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        if gpu_index is not None:
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
+        if sys.platform != "win32":
+            lib_dir = str(server_bin.parent)
+            env["LD_LIBRARY_PATH"] = f"{lib_dir}:{env['LD_LIBRARY_PATH']}" if env.get("LD_LIBRARY_PATH") else lib_dir
+    elif resolved_backend == "rocm" and sys.platform != "win32":
         env.setdefault("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
     return cmd, env
 
 
 class Supervisor:
-    """Verwaltet den Lebenszyklus des nativen llama-server-Prozesses."""
+    """Manage the lifecycle of the native llama-server process."""
 
     def __init__(self, config: Config) -> None:
         self.config = config
         self.log = LogBuffer()
         self.state = "idle"  # idle | stopped | preflight | starting | ready | stopping | blocked | failed
         self.preset = config.preset
+        self.backend = "vulkan" if config.backend == "auto" else config.backend
+        self.gpu_label = ""
         self.context = PRESETS[config.preset]["context"]
         self.kv_k = PRESETS[config.preset]["kv_k"]
         self.kv_v = PRESETS[config.preset]["kv_v"]
@@ -203,7 +226,7 @@ class Supervisor:
         self.warnings: list[str] = []
         self.preflight: list[dict] = []
         self.gpu_processes: list[dict] = []
-        self.facts: dict = {"llama_build": LLAMA_CPP_TAG, "kv_tokens": None, "backend": config.backend}
+        self.facts: dict = {"llama_build": LLAMA_CPP_TAG, "kv_tokens": None, "backend": self.backend}
         self.clients: dict = {}
         self.generation = 0
         self.started_at = 0.0
@@ -220,6 +243,7 @@ class Supervisor:
             return {
                 "state": self.state,
                 "preset": self.preset,
+                "backend": self.backend,
                 "context": self.context,
                 "kv_k": self.kv_k,
                 "kv_v": self.kv_v,
@@ -288,6 +312,7 @@ class Supervisor:
             preset["variant"],
             vision=self.config.vision,
             write=write and self.config.register_clients,
+            gpu_label=self.gpu_label,
         )
         with self._lock:
             self.clients = report
@@ -330,7 +355,7 @@ class Supervisor:
         self.refresh_clients(write=True)
         elapsed = round(self.ready_at - self.started_at, 1) if self.started_at else 0
         self.log.add(
-            f"=== Inkling 2 Mini ready in {elapsed} s ({self.context:,} context, {self.kv_k}/{self.kv_v} KV).",
+            f"=== Inkling 2 Mini ready in {elapsed} s ({self.context:,} context, {self.kv_k}/{self.kv_v} KV, {self.backend}).",
             "step",
         )
 
@@ -376,10 +401,25 @@ class Supervisor:
         preset = PRESETS[preset_name]
         checks: list[dict] = []
 
-        # 1. Binary & Models
-        install = provision.check_installation(self.config, preset_name)
+        # 1. Detect GPU and resolve backend (CUDA on NVIDIA, Vulkan/ROCm on AMD)
+        card = None
+        try:
+            rows = gpu.query_once(self.config.gpu_match, timeout=8.0)
+            card = gpu.pick(rows, self.config.gpu_match)
+        except Exception as exc:
+            self.warnings.append(f"GPU preflight skipped ({exc}); using default context.")
+
+        backend = resolve_backend(self.config.backend, card)
+        gpu_idx = card["index"] if (card and card.get("vendor") == "nvidia") else None
+        with self._lock:
+            self.backend = backend
+            self.gpu_label = gpu.short_name(card) if card else ""
+            self.facts["backend"] = backend
+
+        # 2. Binary & models
+        install = provision.check_installation(self.config, preset_name, backend=backend)
         checks.append({
-            "label": f"llama-server ({LLAMA_CPP_TAG})",
+            "label": f"llama-server ({LLAMA_CPP_TAG} {backend})",
             "ok": install["llama_server_ok"],
             "detail": install["llama_server"] if install["llama_server_ok"] else "Missing — run Setup first",
         })
@@ -391,7 +431,7 @@ class Supervisor:
                       "Missing: " + ", ".join(ARTIFACTS[k]["local"] for k in missing),
         })
 
-        # 2. Port check (re-attach if llama-server is already alive there)
+        # 3. Port check
         port_busy = _port_open(self.config.api_port)
         if port_busy and self.check_external():
             return
@@ -405,56 +445,58 @@ class Supervisor:
             self._block("Cannot start yet", checks, forceable=False)
             return
 
-        # 3. GPU & VRAM Context-Fitting (gegen Windows-WDDM-Paging!)
+        # 4. VRAM context fitting (prevents Windows WDDM GPU paging)
         chosen_ctx = preset["context"]
         chosen_k = preset["kv_k"]
         chosen_v = preset["kv_v"]
         fit_result = None
-        hogs: list[dict] = []
-        if self.config.fit_context:
-            try:
-                rows = gpu.query_once(self.config.gpu_match, timeout=8.0)
-                card = gpu.pick(rows, self.config.gpu_match)
-            except Exception as exc:
-                card = None
-                self.warnings.append(f"GPU preflight skipped ({exc}); using preset context.")
-            if card and card.get("mem_free") is not None:
-                free_mib = float(card["mem_free"])
-                total_mib = float(card.get("mem_total") or 0)
-                fit_result = fit_context(free_mib, preset_name, vision=self.config.vision)
-                if fit_result is None:
-                    hogs = gpu.gpu_processes(max_mib=total_mib or 32768)
-                    checks.append({
-                        "label": "Free VRAM",
-                        "ok": False,
-                        "detail": (
-                            f"{free_mib / 1024:.1f} GiB free on {card['name']} "
-                            f"(preset '{preset_name}' needs ~{fit_context(15200, preset_name, vision=self.config.vision)['needed_gib'] if fit_context(15200, preset_name, vision=self.config.vision) else 18.5:.1f} GiB)"
-                        ),
-                    })
-                    if not force:
-                        self._block("Not enough free VRAM", checks, forceable=True, hogs=hogs)
-                        return
-                    self.warnings.append("Started anyway despite tight VRAM — watch for Windows WDDM paging.")
-                else:
-                    chosen_ctx = fit_result["context"]
-                    chosen_k = fit_result["kv_k"]
-                    chosen_v = fit_result["kv_v"]
-                    checks.append({
-                        "label": "Free VRAM",
-                        "ok": True,
-                        "detail": f"{free_mib / 1024:.1f} GiB free on {card['name']} → {chosen_ctx:,} tokens ({chosen_k}/{chosen_v} KV)",
-                    })
-                    if chosen_ctx < preset["context"]:
-                        self.warnings.append(
-                            f"Context reduced from {preset['context']:,} to {chosen_ctx:,} tokens "
-                            f"({free_mib / 1024:.1f} GiB free) to avoid Windows GPU paging."
-                        )
-                    if fit_result.get("kv_downgraded"):
-                        self.warnings.append("KV cache lowered to q4_0/q4_0 so the model stays fully in VRAM.")
+        if self.config.fit_context and card and card.get("mem_free") is not None:
+            free_mib = float(card["mem_free"])
+            total_mib = float(card.get("mem_total") or 0)
+            fit_result = fit_context(free_mib, preset_name, vision=self.config.vision)
+            if fit_result is None:
+                hogs = gpu.gpu_processes(max_mib=total_mib or 32768)
+                min_gib = preset_weights_gib(preset_name, vision=self.config.vision) + 0.9
+                checks.append({
+                    "label": "Free VRAM",
+                    "ok": False,
+                    "detail": (
+                        f"{free_mib / 1024:.1f} GiB free on {card['name']} "
+                        f"(preset '{preset_name}' needs at least ~{min_gib:.1f} GiB)"
+                    ),
+                })
+                if not force:
+                    self._block("Not enough free VRAM", checks, forceable=True, hogs=hogs)
+                    return
+                self.warnings.append("Started anyway despite tight VRAM — watch for Windows GPU paging.")
+            else:
+                chosen_ctx = fit_result["context"]
+                chosen_k = fit_result["kv_k"]
+                chosen_v = fit_result["kv_v"]
+                checks.append({
+                    "label": "Free VRAM",
+                    "ok": True,
+                    "detail": f"{free_mib / 1024:.1f} GiB free on {card['name']} → {chosen_ctx:,} tokens ({chosen_k}/{chosen_v} KV)",
+                })
+                if chosen_ctx < preset["context"]:
+                    self.warnings.append(
+                        f"Context reduced from {preset['context']:,} to {chosen_ctx:,} tokens "
+                        f"({free_mib / 1024:.1f} GiB free) to avoid Windows GPU paging."
+                    )
+                if fit_result.get("kv_downgraded"):
+                    self.warnings.append("KV cache lowered to q4_0/q4_0 so the model stays fully in VRAM.")
 
         server_bin = Path(install["llama_server"])
-        cmd, env = build_command(self.config, server_bin, preset_name, chosen_ctx, chosen_k, chosen_v)
+        cmd, env = build_command(
+            self.config,
+            server_bin,
+            preset_name,
+            chosen_ctx,
+            chosen_k,
+            chosen_v,
+            backend=backend,
+            gpu_index=gpu_idx,
+        )
 
         with self._lock:
             self.preflight = checks
@@ -468,7 +510,11 @@ class Supervisor:
             self.state = "starting"
         self._enter_phase(1)
 
-        self.log.add(f"=== Starting llama-server ({preset['label']}, context {chosen_ctx:,}, KV {chosen_k}/{chosen_v})", "step")
+        gpu_note = f", GPU #{gpu_idx} ({card['name']})" if (card and gpu_idx is not None) else (f", {card['name']}" if card else "")
+        self.log.add(
+            f"=== Starting llama-server ({preset['label']}, {backend}{gpu_note}, context {chosen_ctx:,}, KV {chosen_k}/{chosen_v})",
+            "step",
+        )
         self.log.add("--- Command: " + " ".join(cmd), "info")
 
         try:

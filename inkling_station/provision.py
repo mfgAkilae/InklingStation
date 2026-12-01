@@ -1,13 +1,12 @@
-"""Idempotenter Downloader & Provisioner fuer llama.cpp (b12905+) und Inkling-2-Mini-GGUFs.
+"""Idempotent downloader and provisioner for llama.cpp b12905 (CUDA 13.5 & Vulkan) and Inkling 2 Mini GGUFs.
 
-Reine Python-Standardbibliothek, resumable Downloads per HTTP Range, Groessenpruefung,
-Cancel-Support und Provenance-Protokoll (download-provenance.json).
+Standard library only: resumable HTTP Range downloads, exact size verification,
+cancellation support and download-provenance.json tracking.
 
-Wichtig fuer Mainline llama.cpp:
-- Target- und DSpark-Dateien aus unsloth/Inkling-2-Mini-GGUF werden gezielt aus
-  `Mainline_Support/*.gguf_file` geladen und lokal als `.gguf` gespeichert.
-- DFlash2-Drafter kommen aus `maternion/Inkling-2-Mini-DFlash2-GGUF` (mit `token_embd_norm.weight`
-  und realem 200.058-Vocab).
+Separate binary directories per backend:
+- bin/b12905-cuda/    (NVIDIA RTX 5090 / SM120+: llama.cpp CUDA 13.5 + bundled cudart libs)
+- bin/b12905-vulkan/  (AMD RX 6800 XT / universal Vulkan path)
+- bin/rocm-gfx1030/   (optional custom Linux ROCm/HIP build via build-llamacpp-rocm-gfx1030.sh)
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ import stat
 import tarfile
 import threading
 import time
-import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -27,48 +25,78 @@ from typing import Callable
 
 from .config import (
     ARTIFACTS,
+    LLAMA_CPP_LINUX_CUDA_ASSET,
+    LLAMA_CPP_LINUX_CUDART_ASSET,
     LLAMA_CPP_LINUX_VULKAN_ASSET,
     LLAMA_CPP_TAG,
+    LLAMA_CPP_WIN_CUDA_ASSET,
+    LLAMA_CPP_WIN_CUDART_ASSET,
     LLAMA_CPP_WIN_VULKAN_ASSET,
     PRESETS,
     Config,
 )
 
-USER_AGENT = "inkling-station/0.1.0"
+USER_AGENT = "inkling-station/0.2.0"
 CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 
 class DownloadCancelled(Exception):
-    """Wird ausgeloest, wenn der Nutzer das Setup waehrend eines Downloads abbricht."""
+    """Raised when the user cancels setup mid-download."""
 
 
 def hf_resolve_url(repo: str, rev: str, remote_path: str) -> str:
     return f"https://huggingface.co/{repo}/resolve/{rev}/{remote_path}?download=true"
 
 
-def llama_release_url(tag: str = LLAMA_CPP_TAG) -> tuple[str, str]:
-    asset = LLAMA_CPP_WIN_VULKAN_ASSET if os.name == "nt" else LLAMA_CPP_LINUX_VULKAN_ASSET
-    return f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{asset}", asset
+def llama_release_assets(backend: str, tag: str = LLAMA_CPP_TAG) -> list[tuple[str, str]]:
+    """Return [(url, asset_name), ...] for the selected backend and OS."""
+    base = f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}"
+    if backend == "cuda":
+        assets = (
+            [LLAMA_CPP_WIN_CUDA_ASSET, LLAMA_CPP_WIN_CUDART_ASSET]
+            if os.name == "nt"
+            else [LLAMA_CPP_LINUX_CUDA_ASSET, LLAMA_CPP_LINUX_CUDART_ASSET]
+        )
+    else:
+        assets = [LLAMA_CPP_WIN_VULKAN_ASSET if os.name == "nt" else LLAMA_CPP_LINUX_VULKAN_ASSET]
+    return [(f"{base}/{name}", name) for name in assets]
 
 
-def find_llama_server(config: Config) -> Path | None:
-    """Sucht llama-server: 1) expliziter Pfad, 2) <work_dir>/bin/, 3) PATH."""
+def backend_bin_dir(config: Config, backend: str) -> Path:
+    if backend == "rocm":
+        return config.resolved_bin_dir() / "rocm-gfx1030"
+    return config.resolved_bin_dir() / f"{LLAMA_CPP_TAG}-{backend}"
+
+
+def _cuda_runtime_present(server_path: Path) -> bool:
+    """Verify bundled cudart/cublas libraries sit alongside llama-server for CUDA builds."""
+    folder = server_path.parent
+    patterns = ("cudart64_*.dll", "cublas64_*.dll") if os.name == "nt" else ("libcudart.so*", "libcublas.so*")
+    return any(list(folder.glob(pat)) for pat in patterns)
+
+
+def find_llama_server(config: Config, backend: str = "vulkan") -> Path | None:
+    """Locate llama-server for the backend: 1) explicit path, 2) bin/<tag>-<backend>/, 3) PATH."""
     exe = "llama-server.exe" if os.name == "nt" else "llama-server"
     if config.llama_server_bin:
         p = Path(config.llama_server_bin)
         return p if p.is_file() else None
-    bin_dir = config.resolved_bin_dir()
-    for candidate in (
-        bin_dir / exe,
-        bin_dir / "build" / "bin" / exe,
-        bin_dir / LLAMA_CPP_TAG / exe,
-    ):
-        if candidate.is_file():
-            return candidate
-    if bin_dir.is_dir():
-        for found in bin_dir.rglob(exe):
-            if found.is_file():
-                return found
+
+    target_dir = backend_bin_dir(config, backend)
+    if target_dir.is_dir():
+        for candidate in [target_dir / exe, *target_dir.rglob(exe)]:
+            if candidate.is_file():
+                if backend == "cuda" and not _cuda_runtime_present(candidate):
+                    return None
+                return candidate
+
+    if backend == "vulkan":
+        legacy = config.resolved_bin_dir() / LLAMA_CPP_TAG
+        if legacy.is_dir():
+            for candidate in [legacy / exe, *legacy.rglob(exe)]:
+                if candidate.is_file():
+                    return candidate
+
     on_path = shutil.which(exe)
     return Path(on_path) if on_path else None
 
@@ -87,9 +115,9 @@ def preset_download_bytes(preset_name: str, vision: bool = False, spec_enabled: 
     return sum(ARTIFACTS[k]["bytes"] for k in required_artifacts(preset_name, vision=vision, spec_enabled=spec_enabled))
 
 
-def check_installation(config: Config, preset_name: str | None = None) -> dict:
+def check_installation(config: Config, preset_name: str | None = None, backend: str = "vulkan") -> dict:
     preset_name = preset_name or config.preset
-    server = find_llama_server(config)
+    server = find_llama_server(config, backend=backend)
     models_dir = config.resolved_models_dir()
     files: list[dict] = []
     missing_models: list[str] = []
@@ -110,6 +138,7 @@ def check_installation(config: Config, preset_name: str | None = None) -> dict:
         })
     return {
         "preset": preset_name,
+        "backend": backend,
         "llama_server": str(server) if server else None,
         "llama_server_ok": server is not None,
         "models": files,
@@ -127,7 +156,7 @@ def download_file(
     cancel_event: threading.Event | None = None,
     label: str | None = None,
 ) -> Path:
-    """Laedt eine Datei resumable herunter und verschiebt sie atomar an ihr Ziel."""
+    """Download a file resumably and move it atomically into place."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.is_file() and (expected_bytes is None or dest.stat().st_size == expected_bytes):
         size = dest.stat().st_size
@@ -195,45 +224,71 @@ def download_file(
     return dest
 
 
-def install_llama_cpp(
-    config: Config,
-    progress: Callable[[str], None] | None = None,
-    on_bytes: Callable[[int, int], None] | None = None,
-    cancel_event: threading.Event | None = None,
-) -> Path:
-    """Laedt das gepinnte llama.cpp Vulkan-Release (b12905) herunter und entpackt es."""
-    existing = find_llama_server(config)
-    if existing is not None:
-        if progress:
-            progress(f"llama-server already present: {existing}")
-        return existing
-
-    url, asset = llama_release_url(LLAMA_CPP_TAG)
-    bin_dir = config.resolved_bin_dir()
-    archive = bin_dir / asset
-    if progress:
-        progress(f"=== Downloading llama.cpp {LLAMA_CPP_TAG} ({asset})")
-    download_file(url, archive, progress=progress, on_bytes=on_bytes, cancel_event=cancel_event, label=asset)
-
-    target_dir = bin_dir / LLAMA_CPP_TAG
+def _extract_archive(archive: Path, target_dir: Path) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
-    if progress:
-        progress(f"--- Extracting {asset} to {target_dir}")
-    if asset.endswith(".zip"):
+    if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive, "r") as zf:
             zf.extractall(target_dir)
     else:
         with tarfile.open(archive, "r:*") as tf:
             tf.extractall(target_dir)
-    archive.unlink(missing_ok=True)
 
-    server = find_llama_server(config)
-    if server is None:
+
+def _flatten_libs_next_to_server(server: Path, root: Path) -> None:
+    """Copy extracted cudart DLLs/SOs beside llama-server if an archive nests them in a subdirectory."""
+    server_dir = server.parent
+    exts = (".dll",) if os.name == "nt" else (".so",)
+    for item in root.rglob("*"):
+        if not item.is_file() or item.parent == server_dir:
+            continue
+        if any(ext in item.name for ext in exts):
+            dest = server_dir / item.name
+            if not dest.exists():
+                shutil.copy2(item, dest)
+
+
+def install_llama_cpp(
+    config: Config,
+    backend: str = "vulkan",
+    progress: Callable[[str], None] | None = None,
+    on_bytes: Callable[[int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Path:
+    """Download and extract the pinned llama.cpp release (CUDA 13.5 + cudart, or Vulkan)."""
+    existing = find_llama_server(config, backend=backend)
+    if existing is not None:
+        if progress:
+            progress(f"llama-server ({backend}) already present: {existing}")
+        return existing
+    if backend == "rocm":
+        raise RuntimeError("ROCm build for gfx1030 is not downloaded automatically — run ./build-llamacpp-rocm-gfx1030.sh first.")
+
+    assets = llama_release_assets(backend, LLAMA_CPP_TAG)
+    bin_dir = config.resolved_bin_dir()
+    target_dir = backend_bin_dir(config, backend)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    for url, asset in assets:
+        archive = bin_dir / asset
+        if progress:
+            progress(f"=== Downloading llama.cpp {LLAMA_CPP_TAG} ({asset})")
+        download_file(url, archive, progress=progress, on_bytes=on_bytes, cancel_event=cancel_event, label=asset)
+        if progress:
+            progress(f"--- Extracting {asset} to {target_dir}")
+        _extract_archive(archive, target_dir)
+        archive.unlink(missing_ok=True)
+
+    exe = "llama-server.exe" if os.name == "nt" else "llama-server"
+    found = [p for p in [target_dir / exe, *target_dir.rglob(exe)] if p.is_file()]
+    if not found:
         raise RuntimeError(f"llama-server not found inside {target_dir} after extraction")
+    server = found[0]
+    if backend == "cuda":
+        _flatten_libs_next_to_server(server, target_dir)
     if os.name != "nt":
         server.chmod(server.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     if progress:
-        progress(f"llama-server ready: {server}")
+        progress(f"llama-server ({backend}) ready: {server}")
     return server
 
 
@@ -287,12 +342,13 @@ def download_artifact(
 def provision_preset(
     config: Config,
     preset_name: str | None = None,
+    backend: str = "vulkan",
     progress: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict:
-    """Installiert llama.cpp (falls fehlend) + alle GGUFs des gewaehlten Presets."""
+    """Install llama.cpp (matching backend) plus all GGUF files for the selected preset."""
     preset_name = preset_name or config.preset
-    install_llama_cpp(config, progress=progress, cancel_event=cancel_event)
+    install_llama_cpp(config, backend=backend, progress=progress, cancel_event=cancel_event)
     for key in required_artifacts(preset_name, vision=config.vision, spec_enabled=config.spec_enabled):
         download_artifact(config, key, progress=progress, cancel_event=cancel_event)
-    return check_installation(config, preset_name)
+    return check_installation(config, preset_name, backend=backend)

@@ -1,7 +1,7 @@
-"""Inkling Station: HTTP-API fuers Dashboard, Poller, App-Window-Lifecycle (Edge/Chrome --app) und CLI.
+"""Inkling Station: dashboard HTTP API, pollers, standalone app window lifecycle and CLI entry point.
 
-Architektur, Sicherheits-Header (Host-Check, CSP, Token), /api/bye-Lifecycle und Single-Instance-Handling
-entsprechen 1:1 Qwen Station.
+Automatically detects NVIDIA (CUDA 13.5, e.g. RTX 5090) and AMD (Vulkan/ROCm, e.g. RX 6800 XT) GPUs,
+picks a matching default preset, and serves an identical interface to Qwen Station.
 """
 
 from __future__ import annotations
@@ -31,10 +31,13 @@ from .config import (
     MODEL_SUBTITLE,
     MODEL_TITLE,
     PRESETS,
+    VALID_BACKENDS,
     Config,
     data_dir,
     fit_context,
     load_config,
+    recommended_preset,
+    resolve_backend,
     resource_path,
     save_settings,
 )
@@ -56,7 +59,7 @@ class Station:
         self.supervisor = supervisor or (MockEngine(config) if config.mock else Supervisor(config))
         self.setup = Setup(config, self.supervisor.log)
         self.setup.on_done = self._start_or_idle
-        self.gpu = gpu_monitor or (MockGpuMonitor() if config.mock else GpuMonitor(config.gpu_match))
+        self.gpu = gpu_monitor or (MockGpuMonitor(config.preset) if config.mock else GpuMonitor(config.gpu_match))
         self.tracker = metrics.Tracker(context_limit=PRESETS[config.preset]["context"])
         self.samples: deque[dict] = deque(maxlen=HISTORY)
         self.metrics_error: str | None = None
@@ -143,13 +146,15 @@ class Station:
         with self._lock:
             samples = [s for s in self.samples if s["t"] > since]
         card = self.gpu.latest
-        preset = PRESETS[snap["preset"]]
+        preset_key = snap["preset"]
+        preset = PRESETS[preset_key]
+        resolved_backend = snap.get("backend") or self.setup.backend or resolve_backend(self.config.backend, card)
         return {
             "now": round(time.time(), 3),
             "station": {
                 "version": __version__,
                 "llama_cpp_tag": LLAMA_CPP_TAG,
-                "backend": self.config.backend,
+                "backend": resolved_backend,
                 "mock": self.config.mock,
                 "close_action": self.config.close_action,
                 "lan": self.config.lan,
@@ -172,6 +177,7 @@ class Station:
             "presets": {
                 k: {
                     "label": v["label"],
+                    "tier": v["tier"],
                     "context": v["context"],
                     "max_seqs": v["max_seqs"],
                     "note": v["note"],
@@ -268,7 +274,13 @@ class Station:
             if not self.config.mock and self.supervisor.check_external():
                 self.setup.state = "done"
                 return
-            state = self.setup.check(self.config.preset)
+            state = self.setup.check()
+            # Sync supervisor with auto-selected preset and resolved backend from hardware check
+            self.supervisor.preset = self.setup.preset
+            self.supervisor.context = PRESETS[self.setup.preset]["context"]
+            self.supervisor.kv_k = PRESETS[self.setup.preset]["kv_k"]
+            self.supervisor.kv_v = PRESETS[self.setup.preset]["kv_v"]
+            self.supervisor.backend = self.setup.backend
             if state in ("off", "done"):
                 self._start_or_idle()
             elif not self.config.mock:
@@ -282,7 +294,7 @@ class Station:
         if self.quit_event.is_set():
             return
         if self.config.autostart:
-            self.supervisor.start(self.config.preset)
+            self.supervisor.start(self.setup.preset or self.config.preset)
         elif not self.config.mock:
             self.supervisor.refresh_clients(write=False)
 
@@ -309,7 +321,7 @@ class Station:
 
 
 def launch_window(url: str) -> tuple[subprocess.Popen | None, bool | None]:
-    """Oeffnet das Dashboard als eigenes App-Fenster (Edge/Chrome --app), sonst im Standardbrowser."""
+    """Open the dashboard in a standalone Edge/Chrome --app window, or fall back to default browser."""
     if os.name == "nt":
         roots = [os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")]
         relative = (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe")
@@ -437,7 +449,11 @@ class _Handler(BaseHTTPRequestHandler):
             preset = payload.get("preset") or sup.preset
             if preset in PRESETS:
                 sup.preset = preset
+                sup.context = PRESETS[preset]["context"]
+                sup.kv_k = PRESETS[preset]["kv_k"]
+                sup.kv_v = PRESETS[preset]["kv_v"]
                 station.config.preset = preset
+                station.config.preset_explicit = True
             if station.setup.state in ("needed", "failed", "done", "off"):
                 station.setup.state = "checking"
                 threading.Thread(target=station.setup.check, args=(preset,), name="setup-check", daemon=True).start()
@@ -451,7 +467,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "Unknown preset"})
                 return
             if not station.config.mock:
-                install = provision.check_installation(station.config, preset)
+                backend = station.setup.backend or resolve_backend(station.config.backend, station.gpu.latest)
+                install = provision.check_installation(station.config, preset, backend=backend)
                 if not install["ready"]:
                     station.setup.check(preset)
                     self._json(409, {"error": f"Finish setup for preset '{preset}' first"})
@@ -500,10 +517,13 @@ def _running_instance(port: int) -> bool:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="Inkling-Station", description="Inkling 2 Mini on llama.cpp (AMD RX 6800 XT) with live monitor.")
+    p = argparse.ArgumentParser(
+        prog="Inkling-Station",
+        description="Inkling 2 Mini on llama.cpp (NVIDIA RTX 5090 CUDA 13.5 & AMD RX 6800 XT Vulkan/ROCm).",
+    )
     p.add_argument("--config", help="Path to inkling-station.json")
     p.add_argument("--preset", choices=sorted(PRESETS), help="Model & drafter preset")
-    p.add_argument("--backend", choices=("vulkan", "rocm"), help="GPU backend (Windows: vulkan, Linux: vulkan or rocm)")
+    p.add_argument("--backend", choices=VALID_BACKENDS, help="GPU backend: auto (default), cuda, vulkan or rocm")
     p.add_argument("--api-port", "--port", type=int, dest="api_port", help="Port of the OpenAI API (default: 8001)")
     p.add_argument("--station-port", type=int, help="Port of the dashboard (default: 8011)")
     p.add_argument("--effort", dest="reasoning_effort", help="Default reasoning_effort (none..max)")
@@ -516,7 +536,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-fit-context", action="store_false", dest="fit_context", default=None)
     p.add_argument("--keep", action="store_const", const="keep", dest="close_action", default=None,
                    help="Keep the model running when the window closes")
-    p.add_argument("--gpu", dest="gpu_match", help="Substring of target GPU name (default: 6800)")
+    p.add_argument("--gpu", dest="gpu_match", help="Substring of target GPU name (e.g. 5090, 6800, 3080)")
     p.add_argument("--models-dir", help="Folder holding GGUF checkpoints")
     p.add_argument("--llama-bin", dest="llama_server_bin", help="Path to llama-server(.exe)")
     p.add_argument("--extra-args", help="Extra arguments appended to llama-server")
@@ -524,9 +544,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--setup", action="store_true", help="Download llama.cpp b12905 + preset GGUFs and exit")
     p.add_argument("--check", action="store_true", help="Print installation, GPU & VRAM fit state as JSON")
     p.add_argument("--dry-run", action="store_true", help="Print resulting llama-server command and exit")
-    p.add_argument("--list-presets", action="store_true", help="List all presets with 16 GB VRAM budgets")
+    p.add_argument("--list-presets", action="store_true", help="List all presets with 16 GB & 32 GB VRAM budgets")
     p.add_argument("--version", action="store_true")
     return p
+
+
+def _detect_card_and_defaults(config: Config) -> tuple[dict | None, str, str]:
+    gpus = query_once(config.gpu_match)
+    card = pick(gpus, config.gpu_match)
+    backend = resolve_backend(config.backend, card)
+    preset = config.preset
+    if not config.preset_explicit and card and card.get("mem_total"):
+        preset = recommended_preset(card["mem_total"])
+    return card, backend, preset
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -556,43 +586,56 @@ def main(argv: list[str] | None = None) -> int:
             t_gb = ARTIFACTS[p["target"]]["bytes"] / 1e9
             d_gb = ARTIFACTS[p["drafter"]]["bytes"] / 1e9 if p.get("drafter") else 0.0
             fit16 = fit_context(15200, name, vision=config.vision)
-            fit_str = f"up to {fit16['context']:,} tok ({fit16['kv_k']}/{fit16['kv_v']})" if fit16 else "does not fit 16 GB"
-            print(f"- {name:18s} | Target {t_gb:5.2f} GB + Draft {d_gb:4.2f} GB | {p['spec_type']:22s} | 16GB-Fit: {fit_str}")
+            fit32 = fit_context(30200, name, vision=config.vision)
+            s16 = f"{fit16['context'] // 1024}K" if fit16 else "-"
+            s32 = f"{fit32['context'] // 1024}K" if fit32 else "-"
+            print(f"- {name:18s} | Target {t_gb:5.2f} GB + Draft {d_gb:4.2f} GB | 16GB: {s16:4s} | 32GB: {s32:4s} | {p['spec_type']}")
             print(f"    {p['note']}")
         return 0
 
     if args.setup:
-        result = provision.provision_preset(config, config.preset, progress=lambda m: print(m, flush=True))
+        _, backend, preset = _detect_card_and_defaults(config)
+        result = provision.provision_preset(config, preset, backend=backend, progress=lambda m: print(m, flush=True))
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0 if result["ready"] else 1
 
     if args.check:
-        install = provision.check_installation(config, config.preset)
         gpus = query_once(config.gpu_match)
         card = pick(gpus, config.gpu_match)
-        fit_cur = fit_context(card["mem_free"], config.preset, vision=config.vision) if card and card.get("mem_free") is not None else None
-        fit_16g = fit_context(15200, config.preset, vision=config.vision)
+        backend = resolve_backend(config.backend, card)
+        preset = config.preset if config.preset_explicit else recommended_preset(card["mem_total"] if card else None)
+        install = provision.check_installation(config, preset, backend=backend)
+        fit_cur = fit_context(card["mem_free"], preset, vision=config.vision) if card and card.get("mem_free") is not None else None
+        fit_16g = fit_context(15200, preset, vision=config.vision)
+        fit_32g = fit_context(30200, preset, vision=config.vision)
         print(json.dumps({
             "version": __version__,
             "llama_cpp_tag": LLAMA_CPP_TAG,
-            "preset": config.preset,
-            "backend": config.backend,
+            "preset": preset,
+            "backend_resolved": backend,
             "install": install,
             "gpu_selected": card,
             "gpus": gpus,
             "fit_current_gpu": fit_cur,
-            "fit_16gb_rx6800xt_ref": fit_16g,
+            "fit_16gb_ref": fit_16g,
+            "fit_32gb_ref": fit_32g,
         }, indent=2, ensure_ascii=False))
         return 0
 
     if args.dry_run:
-        preset = PRESETS[config.preset]
-        fit16 = fit_context(15200, config.preset, vision=config.vision)
-        ctx = fit16["context"] if (config.fit_context and fit16) else preset["context"]
-        kv_k = fit16["kv_k"] if (config.fit_context and fit16) else preset["kv_k"]
-        kv_v = fit16["kv_v"] if (config.fit_context and fit16) else preset["kv_v"]
-        server = provision.find_llama_server(config) or Path("bin/llama-server.exe" if sys.platform == "win32" else "bin/llama-server")
-        cmd, _ = build_command(config, server, config.preset, ctx, kv_k, kv_v)
+        card, backend, preset = _detect_card_and_defaults(config)
+        ref_mib = card["mem_free"] if (card and card.get("mem_free")) else (30200 if "32g" in preset else 15200)
+        fit = fit_context(ref_mib, preset, vision=config.vision)
+        ctx = fit["context"] if (config.fit_context and fit) else PRESETS[preset]["context"]
+        kv_k = fit["kv_k"] if (config.fit_context and fit) else PRESETS[preset]["kv_k"]
+        kv_v = fit["kv_v"] if (config.fit_context and fit) else PRESETS[preset]["kv_v"]
+        server = provision.find_llama_server(config, backend=backend) or (
+            provision.backend_bin_dir(config, backend) / ("llama-server.exe" if sys.platform == "win32" else "llama-server")
+        )
+        gpu_idx = card["index"] if (card and card.get("vendor") == "nvidia") else None
+        cmd, env = build_command(config, server, preset, ctx, kv_k, kv_v, backend=backend, gpu_index=gpu_idx)
+        if backend == "cuda" and "CUDA_VISIBLE_DEVICES" in env:
+            print(f"# CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES={env['CUDA_VISIBLE_DEVICES']}  (GPU: {card['name']})")
         print(" ".join(cmd))
         return 0
 

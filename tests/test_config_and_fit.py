@@ -1,4 +1,4 @@
-"""Tests fuer Presets, 16-GB-VRAM-Context-Fitting und llama-server-Befehlsbau."""
+"""Tests for presets, 16 GB / 32 GB VRAM context fitting, backend resolution and llama-server CLI building."""
 
 from __future__ import annotations
 
@@ -7,13 +7,25 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from inkling_station.config import ARTIFACTS, PRESETS, Config, fit_context
+from inkling_station.config import (
+    ARTIFACTS,
+    LLAMA_CPP_LINUX_CUDA_ASSET,
+    LLAMA_CPP_LINUX_CUDART_ASSET,
+    LLAMA_CPP_WIN_CUDA_ASSET,
+    LLAMA_CPP_WIN_CUDART_ASSET,
+    PRESETS,
+    Config,
+    fit_context,
+    recommended_preset,
+    resolve_backend,
+)
+from inkling_station.provision import llama_release_assets
 from inkling_station.supervisor import build_command
 
 
 class FitContextTests(unittest.TestCase):
-    def test_default_preset_fits_64k_on_clean_16gb_card(self) -> None:
-        # 15.2 GiB frei (typische 6800 XT unter Windows im Leerlauf)
+    def test_default_16gb_preset_fits_64k_on_clean_rx6800xt(self) -> None:
+        # 15.2 GiB free (typical idle RX 6800 XT on Windows)
         fit = fit_context(15.2 * 1024, "iq3-dflash2", os_headroom_gib=0.75)
         self.assertIsNotNone(fit)
         assert fit is not None
@@ -22,8 +34,28 @@ class FitContextTests(unittest.TestCase):
         self.assertEqual(fit["kv_v"], "q4_0")
         self.assertFalse(fit["kv_downgraded"])
 
+    def test_rtx5090_32gb_presets_fit_262k_on_clean_32gb_card(self) -> None:
+        # 31.0 GiB free (typical idle RTX 5090)
+        fit_q4 = fit_context(31.0 * 1024, "q4xl-dflash2-32g", os_headroom_gib=0.75)
+        self.assertIsNotNone(fit_q4)
+        assert fit_q4 is not None
+        self.assertEqual(fit_q4["context"], 262144)
+        self.assertEqual(fit_q4["kv_k"], "q8_0")
+        self.assertEqual(fit_q4["kv_v"], "q8_0")
+
+        fit_q8 = fit_context(31.0 * 1024, "q8xl-dflash2-32g", os_headroom_gib=0.75)
+        self.assertIsNotNone(fit_q8)
+        assert fit_q8 is not None
+        self.assertEqual(fit_q8["context"], 262144)
+        self.assertFalse(fit_q8["kv_downgraded"])
+
+        fit_dspark = fit_context(31.0 * 1024, "q4xl-dspark-32g", os_headroom_gib=0.75)
+        self.assertIsNotNone(fit_dspark)
+        assert fit_dspark is not None
+        self.assertEqual(fit_dspark["context"], 262144)
+
     def test_tight_vram_shrinks_context_instead_of_paging(self) -> None:
-        # Nur 13.6 GiB frei (z. B. Browser/IDE belegen VRAM)
+        # Only 13.6 GiB free (e.g. browser/IDE using VRAM)
         fit = fit_context(13.6 * 1024, "iq3-dflash2", os_headroom_gib=0.75)
         self.assertIsNotNone(fit)
         assert fit is not None
@@ -32,7 +64,7 @@ class FitContextTests(unittest.TestCase):
         self.assertEqual(fit["context"] % 8192, 0)
 
     def test_very_tight_vram_downgrades_kv_to_q4_before_refusing(self) -> None:
-        # Nur knapp genug Platz fuer q4_0/q4_0 (8K)
+        # Just enough headroom for q4_0/q4_0 (8K)
         fit = fit_context(12.95 * 1024, "iq3-dflash2", os_headroom_gib=0.75)
         if fit is not None:
             self.assertEqual(fit["kv_k"], "q4_0")
@@ -41,8 +73,9 @@ class FitContextTests(unittest.TestCase):
 
     def test_refuses_when_vram_insufficient(self) -> None:
         self.assertIsNone(fit_context(10.0 * 1024, "iq3-dflash2", os_headroom_gib=0.75))
-        # 32-GB-Referenzprofil darf nicht auf 16 GB starten
+        # 32 GB presets must not launch on a 16 GB card
         self.assertIsNone(fit_context(15.5 * 1024, "q4xl-dflash2-32g", os_headroom_gib=0.75))
+        self.assertIsNone(fit_context(15.5 * 1024, "q8xl-dflash2-32g", os_headroom_gib=0.75))
 
     def test_iq2_preset_fits_128k_even_with_vision(self) -> None:
         fit = fit_context(15.2 * 1024, "iq2-128k-dflash2", vision=True, os_headroom_gib=0.75)
@@ -56,15 +89,29 @@ class FitContextTests(unittest.TestCase):
         assert fit is not None
         self.assertGreaterEqual(fit["context"], 24576)
 
+    def test_recommended_preset_and_backend_resolution(self) -> None:
+        self.assertEqual(recommended_preset(32607), "q4xl-dflash2-32g")
+        self.assertEqual(recommended_preset(16384), "iq3-dflash2")
+        self.assertEqual(recommended_preset(12288), "iq2-128k-dflash2")
+        self.assertEqual(recommended_preset(None), "iq3-dflash2")
 
-class CommandBuilderTests(unittest.TestCase):
+        nv_card = {"name": "NVIDIA GeForce RTX 5090", "vendor": "nvidia", "source": "nvidia-smi"}
+        amd_card = {"name": "AMD Radeon RX 6800 XT", "vendor": "amd", "source": "windows-wddm"}
+        self.assertEqual(resolve_backend("auto", nv_card), "cuda")
+        self.assertEqual(resolve_backend("auto", amd_card), "vulkan")
+        self.assertEqual(resolve_backend("vulkan", nv_card), "vulkan")
+        self.assertEqual(resolve_backend("rocm", amd_card), "rocm")
+
+
+class CommandBuilderAndAssetsTests(unittest.TestCase):
     def test_dflash2_command_uses_verified_b12905_flags(self) -> None:
         cfg = Config(preset="iq3-dflash2", api_port=8001, reasoning_effort="medium")
-        cmd, _ = build_command(cfg, Path("/bin/llama-server"), "iq3-dflash2", 65536, "q8_0", "q4_0")
+        cmd, _ = build_command(cfg, Path("/bin/llama-server"), "iq3-dflash2", 65536, "q8_0", "q4_0", backend="vulkan")
         joined = " ".join(cmd)
         self.assertIn("--spec-type ngram-mod,draft-dflash2", joined)
         self.assertIn("--spec-draft-model", cmd)
         self.assertIn("--spec-draft-n-max 7", joined)
+        self.assertIn("--split-mode none --main-gpu 0", joined)
         self.assertIn("--jinja", cmd)
         self.assertIn("--reasoning on", joined)
         self.assertIn("--reasoning-effort medium", joined)
@@ -75,6 +122,28 @@ class CommandBuilderTests(unittest.TestCase):
         self.assertNotIn("--mmproj", cmd)
         self.assertTrue(any(ARTIFACTS["target_iq3_xxs"]["local"] in part for part in cmd))
         self.assertTrue(any(ARTIFACTS["dflash2_q4"]["local"] in part for part in cmd))
+
+    def test_cuda_command_pins_single_gpu_and_env(self) -> None:
+        cfg = Config(preset="q4xl-dflash2-32g", backend="cuda")
+        cmd, env = build_command(
+            cfg, Path("/bin/b12905-cuda/llama-server"), "q4xl-dflash2-32g", 262144, "q8_0", "q8_0",
+            backend="cuda", gpu_index=0,
+        )
+        joined = " ".join(cmd)
+        self.assertIn("--split-mode none --main-gpu 0", joined)
+        self.assertIn("--batch-size 4096", joined)
+        self.assertIn("--ubatch-size 1024", joined)
+        self.assertEqual(env.get("CUDA_DEVICE_ORDER"), "PCI_BUS_ID")
+        self.assertEqual(env.get("CUDA_VISIBLE_DEVICES"), "0")
+        self.assertTrue(any(ARTIFACTS["target_q4_k_xl"]["local"] in part for part in cmd))
+        self.assertTrue(any(ARTIFACTS["dflash2_q8"]["local"] in part for part in cmd))
+
+    def test_cuda_release_assets_include_cudart_bundle(self) -> None:
+        assets = [name for _, name in llama_release_assets("cuda")]
+        if os.name == "nt":
+            self.assertEqual(assets, [LLAMA_CPP_WIN_CUDA_ASSET, LLAMA_CPP_WIN_CUDART_ASSET])
+        else:
+            self.assertEqual(assets, [LLAMA_CPP_LINUX_CUDA_ASSET, LLAMA_CPP_LINUX_CUDART_ASSET])
 
     def test_q3xl_ngram_omits_draft_model(self) -> None:
         cfg = Config(preset="q3xl-ngram")
@@ -101,7 +170,7 @@ class CommandBuilderTests(unittest.TestCase):
             art = ARTIFACTS[preset["target"]]
             self.assertTrue(
                 art["remote"].startswith("Mainline_Support/"),
-                f"Preset {name} muss Mainline_Support/-Target fuer stock llama.cpp nutzen",
+                f"Preset {name} must reference a Mainline_Support/ target for stock llama.cpp",
             )
 
 

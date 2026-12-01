@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Einstiegspunkt fuer Inkling Station (Inkling 2 Mini auf AMD RX 6800 XT)."""
+"""Entry point for Inkling Station (Inkling 2 Mini on RTX 5090 CUDA 13.5 & RX 6800 XT Vulkan/ROCm)."""
 
 from inkling_station.app import main
 

@@ -1,4 +1,4 @@
-﻿# Builds Inkling-Station.exe (one file, no console window) with PyInstaller — analog zu Qwen-Station.exe.
+﻿# Builds Inkling-Station.exe (one file, no console window) with PyInstaller.
 #   .\build-exe.ps1                 build into .\dist
 #   .\build-exe.ps1 -Release        build, then write dist\Inkling-Station-Setup-<version>.exe + SHA256
 #   .\build-exe.ps1 -SkipTests      skip the unit tests before building

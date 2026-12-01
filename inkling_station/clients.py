@@ -1,8 +1,8 @@
-"""Idempotente Registrierung von Inkling 2 Mini in OpenCode und Pi (und damit T3 Code).
+"""Idempotent registration of Inkling 2 Mini with OpenCode and Pi (and thus T3 Code).
 
-Beide Writer schreiben atomar mit Readback und legen vor der ersten Aenderung ein Backup an.
-Inkling 2 Mini unterstuetzt laut chat_template.jinja alle 7 Stufen:
-none, minimal, low, medium, high, xhigh, max (keine 'developer'-Rolle).
+Both writers perform atomic writes with readback verification and keep a backup before the first change.
+Inkling 2 Mini's native chat_template.jinja accepts all 7 reasoning levels:
+none, minimal, low, medium, high, xhigh, max (no 'developer' role).
 """
 
 from __future__ import annotations
@@ -17,8 +17,8 @@ from pathlib import Path
 
 from .config import MODEL_ID, OUTPUT_LIMIT, VALID_REASONING_EFFORTS
 
-PROVIDER_ID = "inkling-amd"
-PROVIDER_NAME = "Inkling Station (RX 6800 XT)"
+PROVIDER_ID = "inkling"
+PROVIDER_NAME = "Inkling Station"
 MODEL_SLUG = f"{PROVIDER_ID}/{MODEL_ID}"
 PLACEHOLDERS = {"EMPTY", "dummy", "not-needed", "lm-studio", "ollama", "local"}
 _CREDENTIAL_KEY = re.compile(
@@ -28,9 +28,10 @@ _CREDENTIAL_KEY = re.compile(
 )
 
 
-def model_name(context: int, variant: str = "") -> str:
+def model_name(context: int, variant: str = "", gpu_label: str = "") -> str:
     label = f"Inkling 2 Mini {variant}".strip()
-    return f"{label} - {context // 1024}K (RX 6800 XT)"
+    suffix = f" ({gpu_label})" if gpu_label else ""
+    return f"{label} - {context // 1024}K{suffix}"
 
 
 def opencode_path() -> Path:
@@ -65,7 +66,7 @@ def _load(path: Path) -> tuple[dict, str]:
     text = path.read_text(encoding="utf-8-sig")
     value = json.loads(text)
     if not isinstance(value, dict):
-        raise ValueError(f"{path.name}: Root muss ein JSON-Objekt sein")
+        raise ValueError(f"{path.name}: root must be a JSON object")
     return value, text
 
 
@@ -75,7 +76,7 @@ def _child(parent: dict, key: str) -> dict:
         value = {}
         parent[key] = value
     if not isinstance(value, dict):
-        raise ValueError(f"'{key}' muss ein JSON-Objekt sein")
+        raise ValueError(f"'{key}' must be a JSON object")
     return value
 
 
@@ -96,18 +97,25 @@ def _write(path: Path, original_text: str, updated: dict, trailing_newline: bool
     finally:
         Path(temporary).unlink(missing_ok=True)
     if json.loads(path.read_text(encoding="utf-8")) != updated:
-        raise RuntimeError(f"{path.name}: Readback stimmt nicht mit geschriebenem JSON ueberein")
+        raise RuntimeError(f"{path.name}: readback does not match written JSON")
     return backup
 
 
-def apply_opencode(config: dict, base_url: str, context: int, variant: str = "", vision: bool = False) -> dict:
+def apply_opencode(
+    config: dict,
+    base_url: str,
+    context: int,
+    variant: str = "",
+    vision: bool = False,
+    gpu_label: str = "",
+) -> dict:
     updated = copy.deepcopy(config)
     provider = _child(_child(updated, "provider"), PROVIDER_ID)
     provider["npm"] = "@ai-sdk/openai-compatible"
     provider["name"] = PROVIDER_NAME
     _child(provider, "options")["baseURL"] = base_url
     entry = _child(_child(provider, "models"), MODEL_ID)
-    entry["name"] = model_name(context, variant)
+    entry["name"] = model_name(context, variant, gpu_label)
     entry["reasoning"] = True
     _child(entry, "options").setdefault("reasoningEffort", "medium")
     variants = _child(entry, "variants")
@@ -124,7 +132,14 @@ def apply_opencode(config: dict, base_url: str, context: int, variant: str = "",
     return updated
 
 
-def apply_pi(config: dict, base_url: str, context: int, variant: str = "", vision: bool = False) -> dict:
+def apply_pi(
+    config: dict,
+    base_url: str,
+    context: int,
+    variant: str = "",
+    vision: bool = False,
+    gpu_label: str = "",
+) -> dict:
     updated = copy.deepcopy(config)
     updated.setdefault("$schema", "https://pi.dev/schemas/models.schema.json")
     provider = _child(_child(updated, "providers"), PROVIDER_ID)
@@ -135,7 +150,7 @@ def apply_pi(config: dict, base_url: str, context: int, variant: str = "", visio
     compat = _child(provider, "compat")
     compat["supportsReasoningEffort"] = True
     compat["thinkingFormat"] = "openai"
-    compat["supportsDeveloperRole"] = False  # Inkling chat_template kennt nur system/user/assistant/tool
+    compat["supportsDeveloperRole"] = False  # Inkling template only accepts system/user/assistant/tool
     compat["maxTokensField"] = "max_tokens"
     compat["supportsStore"] = False
     models = provider.get("models")
@@ -143,12 +158,12 @@ def apply_pi(config: dict, base_url: str, context: int, variant: str = "", visio
         models = []
         provider["models"] = models
     if not isinstance(models, list):
-        raise ValueError("'models' muss eine Liste sein")
+        raise ValueError("'models' must be a list")
     entry = next((item for item in models if isinstance(item, dict) and item.get("id") == MODEL_ID), None)
     if entry is None:
         entry = {"id": MODEL_ID}
         models.append(entry)
-    entry["name"] = model_name(context, variant)
+    entry["name"] = model_name(context, variant, gpu_label)
     entry["reasoning"] = True
     entry["thinkingLevelMap"] = {
         "off": "none",
@@ -166,8 +181,15 @@ def apply_pi(config: dict, base_url: str, context: int, variant: str = "", visio
     return updated
 
 
-def sync_all(base_url: str, context: int, variant: str = "", vision: bool = False, write: bool = True) -> dict:
-    """Prueft oder schreibt OpenCode- und Pi-Configs im QwenStation-UI-Format."""
+def sync_all(
+    base_url: str,
+    context: int,
+    variant: str = "",
+    vision: bool = False,
+    write: bool = True,
+    gpu_label: str = "",
+) -> dict:
+    """Check or update OpenCode and Pi configs in the dashboard status shape."""
     report: dict[str, dict] = {}
     for key, label, path, updater in (
         ("opencode", "OpenCode", opencode_path(), apply_opencode),
@@ -176,7 +198,7 @@ def sync_all(base_url: str, context: int, variant: str = "", vision: bool = Fals
         try:
             exists = path.exists()
             current, raw = _load(path)
-            updated = updater(current, base_url, context, variant, vision)
+            updated = updater(current, base_url, context, variant, vision, gpu_label)
             if updated == current and exists:
                 report[key] = {
                     "client": label,
@@ -213,5 +235,11 @@ def sync_all(base_url: str, context: int, variant: str = "", vision: bool = Fals
     return report
 
 
-def register_all(base_url: str, context: int, variant: str = "", vision: bool = False) -> dict:
-    return sync_all(base_url, context, variant, vision, write=True)
+def register_all(
+    base_url: str,
+    context: int,
+    variant: str = "",
+    vision: bool = False,
+    gpu_label: str = "",
+) -> dict:
+    return sync_all(base_url, context, variant, vision, write=True, gpu_label=gpu_label)

@@ -1,4 +1,4 @@
-"""Tests fuer llama-server b12905 Prometheus-/metrics-Parsing und OpenCode/Pi-Client-Registration."""
+"""Tests for llama-server b12905 Prometheus /metrics parsing and OpenCode/Pi client registration."""
 
 from __future__ import annotations
 
@@ -85,18 +85,25 @@ class MetricsTests(unittest.TestCase):
 
 class ClientsTests(unittest.TestCase):
     def test_opencode_and_pi_support_all_inkling_reasoning_levels(self) -> None:
-        oc = clients.apply_opencode({}, "http://127.0.0.1:8001/v1", 65536, "UD-IQ3_XXS + DFlash2")
-        model = oc["provider"]["inkling-amd"]["models"]["inkling-2-mini"]
-        self.assertEqual(model["limit"]["context"], 65536)
+        oc = clients.apply_opencode(
+            {}, "http://127.0.0.1:8001/v1", 262144, "UD-Q4_K_XL + DFlash2 Q8", gpu_label="RTX 5090"
+        )
+        self.assertEqual(oc["provider"]["inkling"]["name"], "Inkling Station")
+        model = oc["provider"]["inkling"]["models"]["inkling-2-mini"]
+        self.assertIn("RTX 5090", model["name"])
+        self.assertEqual(model["limit"]["context"], 262144)
         for lvl in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
             self.assertIn(lvl, model["variants"])
             self.assertNotIn("disabled", model["variants"][lvl])
 
-        pi = clients.apply_pi({}, "http://127.0.0.1:8001/v1", 65536, "UD-IQ3_XXS + DFlash2", vision=True)
-        prov = pi["providers"]["inkling-amd"]
+        pi = clients.apply_pi(
+            {}, "http://127.0.0.1:8001/v1", 65536, "UD-IQ3_XXS + DFlash2", vision=True, gpu_label="Radeon RX 6800 XT"
+        )
+        prov = pi["providers"]["inkling"]
         self.assertFalse(prov["compat"]["supportsDeveloperRole"])
         entry = prov["models"][0]
         self.assertEqual(entry["id"], "inkling-2-mini")
+        self.assertIn("Radeon RX 6800 XT", entry["name"])
         self.assertEqual(entry["input"], ["text", "image"])
         self.assertEqual(entry["thinkingLevelMap"]["high"], "high")
         self.assertEqual(entry["thinkingLevelMap"]["off"], "none")
@@ -112,7 +119,7 @@ class ClientsTests(unittest.TestCase):
             self.assertTrue(Path(backup).is_file())
             loaded = json.loads(p.read_text(encoding="utf-8"))
             self.assertTrue(loaded["existing"])
-            self.assertIn("inkling-amd", loaded["provider"])
+            self.assertIn("inkling", loaded["provider"])
 
 
 if __name__ == "__main__":

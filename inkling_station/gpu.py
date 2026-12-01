@@ -1,15 +1,12 @@
-"""GPU-Monitoring fuer AMD Radeon (RX 6800 XT) und NVIDIA unter Windows und Linux.
+"""GPU monitoring for NVIDIA (RTX 5090 etc. via nvidia-smi) and AMD Radeon (RX 6800 XT via WDDM/sysfs).
 
-Windows (AMD ohne nvidia-smi):
-- Gesamtes dediziertes VRAM aus dem Display-Adapter-Registry-Key `HardwareInformation.qwMemorySize`
-  (Win32_VideoController.AdapterRAM ist 32-Bit und laeuft ab 4 GiB ueber!).
-- Belegtes dediziertes VRAM & Auslastung aus den nativen Windows-Performance-Countern
-  (`GPUAdapterMemory` + `GPUEngine`), korreliert ueber die Adapter-LUID.
-- Fallback auf `nvidia-smi`, wenn das Zielmuster eine NVIDIA-Karte trifft.
+Windows:
+- NVIDIA cards are read directly from `nvidia-smi` (exact VRAM, utilization, power, temperature, PCI index).
+- AMD cards (without nvidia-smi) read 64-bit dedicated VRAM from `HardwareInformation.qwMemorySize`
+  (avoiding the 4 GiB 32-bit overflow of Win32_VideoController.AdapterRAM) plus native WDDM counters.
 
-Linux (amdgpu-Kernel-Treiber):
-- Liest direkt aus `/sys/class/drm/card*/device/` (`mem_info_vram_total`, `mem_info_vram_used`,
-  `gpu_busy_percent`, `hwmon/*/temp1_input`, `hwmon/*/power1_average`).
+Linux:
+- Combines `nvidia-smi` (when installed) and `/sys/class/drm/card*/device/` (`amdgpu` sysfs).
 """
 
 from __future__ import annotations
@@ -23,7 +20,6 @@ from pathlib import Path
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-# Windows: Adapter-Liste (inkl. echtem 64-Bit-VRAM aus der Registry) + aktuelle Performance-Counter.
 _WIN_GPU_QUERY = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 $adapters = @()
@@ -130,6 +126,7 @@ def parse_nvidia_line(line: str) -> dict | None:
     return {
         "index": int(index),
         "name": parts[1],
+        "vendor": "nvidia",
         "util": _number(parts[2]),
         "mem_used": _number(parts[3]),
         "mem_total": _number(parts[4]),
@@ -155,8 +152,19 @@ def _query_nvidia(timeout: float = 5.0) -> list[dict]:
     return [row for row in (parse_nvidia_line(line) for line in result.stdout.splitlines()) if row]
 
 
+def _guess_vendor(name: str) -> str:
+    low = name.lower()
+    if "nvidia" in low or "geforce" in low or "rtx" in low or "quadro" in low:
+        return "nvidia"
+    if "amd" in low or "radeon" in low:
+        return "amd"
+    if "intel" in low or "arc" in low:
+        return "intel"
+    return "unknown"
+
+
 def parse_windows_payload(payload: dict) -> list[dict]:
-    """Kombiniert Adapter-Infos (64-Bit-VRAM) mit WDDM-Performance-Countern."""
+    """Merge 64-bit registry adapter VRAM sizes with live WDDM performance counters."""
     adapters = payload.get("adapters") or []
     counters = payload.get("counters") or []
     if isinstance(adapters, dict):
@@ -164,14 +172,12 @@ def parse_windows_payload(payload: dict) -> list[dict]:
     if isinstance(counters, dict):
         counters = [counters]
 
-    # Sortiere Counter nach belegtem VRAM; wenn nur ein dGPU-Adapter vorhanden ist, direkt zuordnen.
     used_counters = list(counters)
     rows: list[dict] = []
     for idx, adapter in enumerate(adapters):
         if not isinstance(adapter, dict) or not adapter.get("name"):
             continue
         mem_total = _number(adapter.get("mem_total")) or 0.0
-        # Waehle den plausibelsten Counter, dessen Belegung <= mem_total liegt (oder ersten uebrigen).
         chosen = None
         for c in used_counters:
             used = _number(c.get("mem_used")) or 0.0
@@ -182,9 +188,11 @@ def parse_windows_payload(payload: dict) -> list[dict]:
             used_counters.remove(chosen)
         mem_used = _number(chosen.get("mem_used")) if chosen else None
         mem_free = max(0.0, mem_total - mem_used) if (mem_total > 0 and mem_used is not None) else None
+        name = str(adapter["name"])
         rows.append({
             "index": int(adapter.get("index", idx)),
-            "name": str(adapter["name"]),
+            "name": name,
+            "vendor": _guess_vendor(name),
             "util": _number(chosen.get("util")) if chosen else None,
             "mem_used": mem_used,
             "mem_total": mem_total if mem_total > 0 else None,
@@ -221,7 +229,7 @@ def _read_text(path: Path) -> str | None:
 
 
 def query_linux_sysfs(drm_root: Path = Path("/sys/class/drm")) -> list[dict]:
-    """Liest AMD-GPUs direkt aus dem amdgpu-sysfs (kein rocm-smi noetig)."""
+    """Read AMD GPUs directly from amdgpu sysfs (no rocm-smi required)."""
     if not drm_root.is_dir():
         return []
     rows: list[dict] = []
@@ -233,20 +241,17 @@ def query_linux_sysfs(drm_root: Path = Path("/sys/class/drm")) -> list[dict]:
         vram_used_s = _read_text(dev / "mem_info_vram_used")
         if vram_total_s is None or vram_used_s is None:
             continue
-        vendor = _read_text(dev / "vendor") or ""
+        vendor_id = (_read_text(dev / "vendor") or "").lower()
         product = _read_text(dev / "product_name")
         if not product:
-            device_id = _read_text(dev / "device") or ""
-            product = "AMD Radeon RX 6800 XT" if device_id.lower() == "0x73bf" else f"AMD GPU ({device_id or card.name})"
-            if vendor.lower() != "0x1002":
-                product = f"GPU {card.name} ({vendor}:{device_id})"
+            device_id = (_read_text(dev / "device") or "").lower()
+            product = "AMD Radeon RX 6800 XT" if device_id == "0x73bf" else f"AMD GPU ({device_id or card.name})"
+            if vendor_id != "0x1002":
+                product = f"GPU {card.name} ({vendor_id}:{device_id})"
         mem_total = round(int(vram_total_s) / (1024 * 1024), 1)
         mem_used = round(int(vram_used_s) / (1024 * 1024), 1)
-        busy_s = _read_text(dev / "gpu_busy_percent")
-        util = _number(busy_s)
-        temp = None
-        power = None
-        power_limit = None
+        util = _number(_read_text(dev / "gpu_busy_percent"))
+        temp = power = power_limit = None
         hwmon_dir = dev / "hwmon"
         if hwmon_dir.is_dir():
             for hm in sorted(hwmon_dir.glob("hwmon*")):
@@ -263,6 +268,7 @@ def query_linux_sysfs(drm_root: Path = Path("/sys/class/drm")) -> list[dict]:
         rows.append({
             "index": idx,
             "name": product,
+            "vendor": "amd" if vendor_id == "0x1002" else _guess_vendor(product),
             "util": util,
             "mem_used": mem_used,
             "mem_total": mem_total,
@@ -276,48 +282,66 @@ def query_linux_sysfs(drm_root: Path = Path("/sys/class/drm")) -> list[dict]:
     return rows
 
 
-def query_once(match: str = "6800", timeout: float = 12.0) -> list[dict]:
-    """Fragt alle verfuegbaren GPUs ab (AMD nativ + NVIDIA ueber nvidia-smi als Ergaenzung)."""
-    rows: list[dict] = []
+def query_once(match: str = "", timeout: float = 12.0) -> list[dict]:
+    """Query all available NVIDIA and AMD GPUs (preferring exact nvidia-smi readings for NVIDIA)."""
     if os.name == "nt":
         nv_rows = _query_nvidia(timeout=min(timeout, 5.0))
         if match and any(match.lower() in r["name"].lower() for r in nv_rows):
+            return nv_rows
+        if nv_rows and not (match and any(k in match.lower() for k in ("amd", "radeon", "6800", "7900", "9070"))):
             return nv_rows
         try:
             win_rows = _query_windows(timeout=timeout)
         except Exception:
             win_rows = []
-        # Enrich NVIDIA rows in win_rows with exact nvidia-smi readings if present
         nv_by_name = {r["name"].lower(): r for r in nv_rows}
+        rows: list[dict] = []
         for row in win_rows:
             nv = nv_by_name.get(row["name"].lower())
             rows.append(nv if nv else row)
         if not rows and nv_rows:
             rows = nv_rows
         return rows
+
+    nv_rows = _query_nvidia(timeout=min(timeout, 5.0))
     sysfs_rows = query_linux_sysfs()
-    if sysfs_rows:
-        return sysfs_rows
-    return _query_nvidia(timeout=min(timeout, 5.0))
+    return nv_rows + sysfs_rows
 
 
-def pick(rows: list[dict], match: str) -> dict | None:
+def _is_discrete(row: dict) -> bool:
+    name = (row.get("name") or "").lower()
+    if row.get("vendor") == "nvidia":
+        return True
+    if any(tag in name for tag in ("radeon rx", "radeon pro", "instinct", "arc a", "arc b")):
+        return True
+    return False
+
+
+def pick(rows: list[dict], match: str = "") -> dict | None:
     if not rows:
         return None
     if match:
         for row in rows:
             if match.lower() in row["name"].lower():
                 return row
-    # Bevorzuge dedizierte AMD-Karten (Radeon RX / Radeon PRO) vor iGPUs
-    for row in rows:
-        name = row["name"].lower()
-        if "radeon rx" in name or "radeon pro" in name:
-            return row
-    return max(rows, key=lambda r: r.get("mem_total") or 0)
+    discrete = [r for r in rows if _is_discrete(r)]
+    pool = discrete if discrete else rows
+    return max(pool, key=lambda r: r.get("mem_total") or 0)
+
+
+def short_name(card: dict | None) -> str:
+    if not card or not card.get("name"):
+        return "GPU"
+    return (
+        card["name"]
+        .replace("NVIDIA GeForce ", "")
+        .replace("AMD Radeon ", "Radeon ")
+        .strip()
+    )
 
 
 def gpu_processes(timeout: float = 15.0, max_mib: float = 0.0) -> list[dict]:
-    """Dediziertes GPU-VRAM je Windows-Prozess (alle Adapter)."""
+    """Dedicated GPU VRAM per Windows process (all adapters)."""
     if os.name != "nt":
         return []
     try:
@@ -342,12 +366,13 @@ def gpu_processes(timeout: float = 15.0, max_mib: float = 0.0) -> list[dict]:
 
 
 class GpuMonitor:
-    """Hintergrund-Poller fuer die ausgewaehlte GPU."""
+    """Background poller for the selected GPU (NVIDIA or AMD)."""
 
-    def __init__(self, match: str = "6800", interval: float = 2.0) -> None:
+    def __init__(self, match: str = "", interval: float = 1.5) -> None:
         self.match = match
         self.interval = interval
         self.latest: dict | None = None
+        self.all_gpus: list[dict] = []
         self.error: str | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="gpu-monitor", daemon=True)
@@ -363,14 +388,15 @@ class GpuMonitor:
             started = time.time()
             try:
                 rows = query_once(self.match, timeout=8.0)
+                self.all_gpus = rows
                 chosen = pick(rows, self.match)
                 if chosen is not None:
                     chosen["t"] = round(time.time(), 3)
                     self.latest = chosen
                     self.error = None
                 else:
-                    self.error = f"Keine GPU gefunden (Filter: '{self.match}')"
+                    self.error = f"No GPU found (filter: '{self.match}')" if self.match else "No GPU detected"
             except Exception as exc:
-                self.error = f"GPU-Abfrage fehlgeschlagen: {exc}"
+                self.error = f"GPU query failed: {exc}"
             wait = max(0.2, self.interval - (time.time() - started))
             self._stop.wait(wait)

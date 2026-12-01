@@ -1,12 +1,11 @@
-"""First-run Setup-State-Machine fuer Inkling Station (analog zu Qwen Station, aber ohne WSL).
+"""First-run setup state machine for Inkling Station (native CUDA 13.5 or Vulkan, no WSL required).
 
-Laedt das gepinnte llama.cpp-Vulkan-Release (b12905) sowie Target- und Drafter-GGUFs des gewaehlten
-Presets mit Byte-genauem Live-Fortschritt und Cancel-/Resume-Unterstuetzung.
+Downloads the pinned llama.cpp release (b12905) matching the detected GPU vendor plus the
+Mainline_Support target and speculative drafter GGUFs with live byte progress and resume support.
 """
 
 from __future__ import annotations
 
-import os
 import shutil
 import threading
 import time
@@ -14,20 +13,30 @@ from pathlib import Path
 from typing import Callable
 
 from . import gpu, provision
-from .config import ARTIFACTS, LLAMA_CPP_TAG, PRESETS, Config, save_settings
-
-MIN_FREE_GB = 18  # ~12 GB Target + ~0.5 GB Drafter + ~0.2 GB llama.cpp + Puffer
-
-STEPS = (
-    ("engine", f"llama.cpp {LLAMA_CPP_TAG} (Vulkan)", 8),
-    ("target", "Inkling 2 Mini Target (Mainline GGUF)", 75),
-    ("drafter", "Speculative Drafter (DFlash2 / DSpark)", 12),
-    ("verify", "Verify sizes & provenance", 5),
+from .config import (
+    ARTIFACTS,
+    LLAMA_CPP_TAG,
+    PRESETS,
+    Config,
+    fit_context,
+    recommended_preset,
+    resolve_backend,
+    save_settings,
 )
+
+MIN_FREE_GB = 18
 
 
 def suggest_location(config: Config) -> str:
     return str(config.resolved_models_dir())
+
+
+def _backend_label(backend: str) -> str:
+    return {
+        "cuda": f"llama.cpp {LLAMA_CPP_TAG} (CUDA 13.5 + cudart)",
+        "vulkan": f"llama.cpp {LLAMA_CPP_TAG} (Vulkan)",
+        "rocm": f"llama.cpp {LLAMA_CPP_TAG} (ROCm gfx1030)",
+    }.get(backend, f"llama.cpp {LLAMA_CPP_TAG} ({backend})")
 
 
 class Setup:
@@ -36,6 +45,8 @@ class Setup:
         self.log = log
         self.state = "off"  # off | checking | needed | running | done | failed
         self.preset = config.preset
+        self.backend = "vulkan" if config.backend == "auto" else config.backend
+        self.detected_gpu: dict | None = None
         self.checks: list[dict] = []
         self.steps: list[dict] = []
         self.location = suggest_location(config)
@@ -48,9 +59,15 @@ class Setup:
         self._step_started: dict[str, float] = {}
 
     def _reset_steps(self) -> None:
+        step_defs = (
+            ("engine", _backend_label(self.backend), 10 if self.backend == "cuda" else 6),
+            ("target", "Inkling 2 Mini target (Mainline GGUF)", 73),
+            ("drafter", "Speculative drafter (DFlash2 / DSpark)", 12),
+            ("verify", "Verify sizes and provenance", 5),
+        )
         self.steps = [
             {"id": sid, "label": label, "weight": weight, "status": "pending", "seconds": 0.0, "progress": None}
-            for sid, label, weight in STEPS
+            for sid, label, weight in step_defs
         ]
         self._step_started = {}
 
@@ -72,26 +89,41 @@ class Setup:
         if self.config.mock:
             self.state = "off"
             return self.state
-        preset_name = preset_name or self.config.preset
-        self.preset = preset_name
-        install = provision.check_installation(self.config, preset_name)
-        checks: list[dict] = []
 
-        # 1. GPU-Check
         try:
             rows = gpu.query_once(self.config.gpu_match, timeout=6.0)
             card = gpu.pick(rows, self.config.gpu_match)
         except Exception:
             card = None
+
+        resolved_backend = resolve_backend(self.config.backend, card)
+        if preset_name is None:
+            if not self.config.preset_explicit and card and card.get("mem_total"):
+                preset_name = recommended_preset(card["mem_total"])
+                self.config.preset = preset_name
+            else:
+                preset_name = self.config.preset
+
+        self.preset = preset_name
+        self.backend = resolved_backend
+        self.detected_gpu = card
+
+        install = provision.check_installation(self.config, preset_name, backend=resolved_backend)
+        checks: list[dict] = []
+
+        # 1. GPU & VRAM fit check
         if card and card.get("mem_total"):
             gib = card["mem_total"] / 1024.0
-            enough = gib >= 14.5
+            fit_card = fit_context(card["mem_total"] * 0.94, preset_name, vision=self.config.vision)
             checks.append({
                 "label": "GPU",
-                "ok": enough,
-                "warn": not enough,
+                "ok": fit_card is not None,
+                "warn": fit_card is None,
                 "blocking": False,
-                "detail": f"{card['name']} ({gib:.1f} GiB VRAM)" + ("" if enough else " — tight for 16 GB presets"),
+                "detail": (
+                    f"{card['name']} ({gib:.1f} GiB VRAM, backend: {resolved_backend})"
+                    + ("" if fit_card else f" — preset '{preset_name}' exceeds VRAM; pick a smaller tier")
+                ),
             })
         else:
             checks.append({
@@ -99,15 +131,19 @@ class Setup:
                 "ok": True,
                 "warn": True,
                 "blocking": False,
-                "detail": "Could not read GPU VRAM yet (Vulkan runtime still works)",
+                "detail": f"Could not read GPU VRAM yet (using {resolved_backend} backend)",
             })
 
-        # 2. Disk-Space-Check
+        # 2. Disk space check
         models_dir = Path(self.location or suggest_location(self.config))
         probe = models_dir
         while not probe.exists() and probe.parent != probe:
             probe = probe.parent
-        needed_gb = round(provision.preset_download_bytes(preset_name, self.config.vision, self.config.spec_enabled) / 1e9 + 1.5, 1)
+        engine_gb = 0.7 if resolved_backend == "cuda" else 0.1
+        needed_gb = round(
+            provision.preset_download_bytes(preset_name, self.config.vision, self.config.spec_enabled) / 1e9 + engine_gb + 1.5,
+            1,
+        )
         try:
             free_gb = shutil.disk_usage(probe).free / (1024 ** 3)
             disk_ok = free_gb >= needed_gb
@@ -127,16 +163,23 @@ class Setup:
                 "detail": f"Folder will be created: {models_dir}",
             })
 
-        # 3. Runtime-Check
+        # 3. Runtime check
+        runtime_note = (
+            "Will be downloaded (~660 MB, native CUDA 13.5 + cudart — no toolkit install)"
+            if resolved_backend == "cuda"
+            else "Will be downloaded (~40 MB, native Vulkan — no WSL needed)"
+            if resolved_backend == "vulkan"
+            else "Run ./build-llamacpp-rocm-gfx1030.sh on Linux first"
+        )
         checks.append({
-            "label": f"llama.cpp {LLAMA_CPP_TAG}",
+            "label": _backend_label(resolved_backend),
             "ok": install["llama_server_ok"],
             "warn": False,
-            "blocking": False,
-            "detail": install["llama_server"] if install["llama_server_ok"] else "Will be downloaded (~140 MB, native Vulkan — no WSL)",
+            "blocking": resolved_backend == "rocm" and not install["llama_server_ok"],
+            "detail": install["llama_server"] if install["llama_server_ok"] else runtime_note,
         })
 
-        # 4. Model-Check
+        # 4. Model check
         missing = install["missing_models"]
         checks.append({
             "label": f"Models ({preset_name})",
@@ -165,6 +208,7 @@ class Setup:
             self.location = target_dir
             self.preset = preset_name
             self.config.preset = preset_name
+            self.config.preset_explicit = True
             self.config.models_dir = target_dir
             save_settings({"models_dir": target_dir, "preset": preset_name})
             self._cancel.clear()
@@ -182,18 +226,20 @@ class Setup:
     def _run(self) -> None:
         preset_name = self.preset
         preset = PRESETS[preset_name]
+        backend = self.backend
 
         def log_progress(msg: str) -> None:
             self.log.add(msg, progress=msg.startswith("Downloading "))
 
         try:
-            # 1. Engine (llama.cpp b12905 Vulkan)
-            if provision.find_llama_server(self.config) is not None:
+            # 1. Engine (llama.cpp b12905 CUDA 13.5 or Vulkan)
+            if provision.find_llama_server(self.config, backend=backend) is not None:
                 self._set_step("engine", "skipped")
             else:
                 self._set_step("engine", "active")
                 provision.install_llama_cpp(
                     self.config,
+                    backend=backend,
                     progress=log_progress,
                     on_bytes=lambda done, total: self._set_step("engine", "active", [done, total]),
                     cancel_event=self._cancel,
@@ -217,7 +263,7 @@ class Setup:
                 )
                 self._set_step("target", "done", [target_art["bytes"], target_art["bytes"]])
 
-            # 3. Drafter (+ optional Vision mmproj)
+            # 3. Drafter (+ optional vision mmproj)
             drafter_key = preset.get("drafter") if self.config.spec_enabled else None
             if not drafter_key and not self.config.vision:
                 self._set_step("drafter", "skipped")
@@ -249,7 +295,7 @@ class Setup:
 
             # 4. Final verification
             self._set_step("verify", "active")
-            result = provision.check_installation(self.config, preset_name)
+            result = provision.check_installation(self.config, preset_name, backend=backend)
             if not result["ready"]:
                 raise RuntimeError("Verification failed: missing files after download.")
             self._set_step("verify", "done")
@@ -285,10 +331,16 @@ class Setup:
                 if item["status"] == "active" and item["id"] in self._step_started:
                     item["seconds"] = round(now - self._step_started[item["id"]], 1)
                 steps_out.append(item)
-            dl_gb = round(provision.preset_download_bytes(self.preset, self.config.vision, self.config.spec_enabled) / 1e9, 1)
+            engine_gb = 0.66 if self.backend == "cuda" else 0.04
+            dl_gb = round(
+                provision.preset_download_bytes(self.preset, self.config.vision, self.config.spec_enabled) / 1e9 + engine_gb,
+                1,
+            )
             return {
                 "state": self.state,
                 "preset": self.preset,
+                "backend": self.backend,
+                "backend_label": _backend_label(self.backend),
                 "location": self.location,
                 "download_gb": dl_gb,
                 "min_free_gb": max(MIN_FREE_GB, int(dl_gb) + 3),
