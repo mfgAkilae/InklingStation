@@ -48,6 +48,38 @@ class GpuParserTests(unittest.TestCase):
         assert explicit is not None
         self.assertEqual(explicit["name"], "NVIDIA GeForce RTX 3080 Ti")
 
+    def test_select_relevant_gpu_prefers_free_discrete_and_handles_busy_primary(self) -> None:
+        rtx5090_busy = gpu.parse_nvidia_line("0, NVIDIA GeForce RTX 5090, 92, 29500, 32607, 3107, 410.0, 575.0, 71, 60")
+        rx6800xt_free = {
+            "index": 1, "name": "AMD Radeon RX 6800 XT", "vendor": "amd",
+            "mem_total": 16384.0, "mem_used": 900.0, "mem_free": 15484.0, "source": "windows-wddm",
+        }
+        igpu = {
+            "index": 2, "name": "AMD Radeon(TM) Graphics", "vendor": "amd",
+            "mem_total": 8192.0, "mem_used": 200.0, "mem_free": 7992.0, "source": "windows-wddm",
+        }
+        assert rtx5090_busy is not None
+
+        # Primary 5090 is occupied (3.1 GiB free), secondary RX 6800 XT is free -> selects RX 6800 XT (vulkan / iq3-dflash2)
+        sel = gpu.select_relevant_gpu([igpu, rtx5090_busy, rx6800xt_free], match="", requested_backend="auto")
+        self.assertEqual(sel["card"]["name"], "AMD Radeon RX 6800 XT")
+        self.assertEqual(sel["backend"], "vulkan")
+        self.assertEqual(sel["recommended_preset"], "iq3-dflash2")
+        self.assertIn("only has 3.0 GiB free", sel["reason"])
+
+        # Mixed small NVIDIA (4 GB) + RX 6800 XT (16 GB) -> selects RX 6800 XT (skips too-small 4 GB card)
+        gtx1050 = gpu.parse_nvidia_line("0, NVIDIA GeForce GTX 1050 Ti, 0, 200, 4096, 3896, 15.0, 75.0, 34, 0")
+        assert gtx1050 is not None
+        sel_mixed = gpu.select_relevant_gpu([gtx1050, rx6800xt_free, igpu], match="", requested_backend="auto")
+        self.assertEqual(sel_mixed["card"]["name"], "AMD Radeon RX 6800 XT")
+        self.assertEqual(sel_mixed["backend"], "vulkan")
+
+        # All discrete GPUs busy -> keeps strongest discrete GPU (RTX 5090), never falls back to iGPU
+        rx6800xt_busy = {**rx6800xt_free, "mem_used": 14800.0, "mem_free": 1584.0}
+        sel_busy = gpu.select_relevant_gpu([igpu, rtx5090_busy, rx6800xt_busy], match="", requested_backend="auto")
+        self.assertEqual(sel_busy["card"]["name"], "NVIDIA GeForce RTX 5090")
+        self.assertEqual(sel_busy["backend"], "cuda")
+
     def test_parse_windows_64bit_vram_and_counters(self) -> None:
         payload = {
             "adapters": [
@@ -156,6 +188,7 @@ class StationMockIntegrationTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(req_no_tok, timeout=5)
             self.assertEqual(ctx.exception.code, 403)
+            ctx.exception.close()
 
             # Cleanly stop with token (wait briefly for async stop thread)
             req_stop = urllib.request.Request(

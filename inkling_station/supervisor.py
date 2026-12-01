@@ -123,6 +123,72 @@ class LogBuffer:
             return [line["text"] for line in self._lines if line["level"] == "error"][-count:]
 
 
+_DEVICE_LINE = re.compile(r"^\s*([A-Za-z0-9_.-]+):\s*(.+?)\s*(?:\([^)]*\))?\s*$")
+
+
+def parse_ggml_devices(output: str) -> list[tuple[str, str]]:
+    """Parse `llama-server --list-devices` output into [(device_id, description), ...]."""
+    devices: list[tuple[str, str]] = []
+    for raw in output.splitlines():
+        line = _ANSI.sub("", raw).strip()
+        if not line or line.lower().startswith("available devices"):
+            continue
+        match = _DEVICE_LINE.match(line)
+        if not match:
+            continue
+        dev_id, desc = match.group(1), match.group(2).strip()
+        if any(dev_id.lower().startswith(p) for p in ("vulkan", "cuda", "rocm", "hip", "sycl", "metal")):
+            devices.append((dev_id, desc))
+    return devices
+
+
+def match_ggml_device(devices: list[tuple[str, str]], card_name: str, backend: str) -> str | None:
+    """Pick the ggml --device ID matching the selected GPU name and backend."""
+    if not devices or not card_name:
+        return None
+    prefixes = {
+        "vulkan": ("vulkan",),
+        "rocm": ("rocm", "hip"),
+        "cuda": ("cuda",),
+    }.get(backend, ())
+    pool = [(d, desc) for d, desc in devices if not prefixes or d.lower().startswith(prefixes)]
+    if not pool:
+        return None
+    target = card_name.lower()
+    # Exact substring match first
+    for dev_id, desc in pool:
+        if target in desc.lower() or desc.lower() in target:
+            return dev_id
+    # Token-overlap fallback (e.g. "AMD Radeon RX 6800 XT" vs "Radeon RX 6800 XT (RADV NAVI21)")
+    tokens = [tok for tok in re.findall(r"[a-z0-9]+", target) if len(tok) >= 2 and tok not in ("nvidia", "geforce", "amd", "radeon", "graphics")]
+    if tokens:
+        scored = sorted(
+            ((sum(1 for tok in tokens if tok in desc.lower()), dev_id) for dev_id, desc in pool),
+            key=lambda item: -item[0],
+        )
+        if scored and scored[0][0] > 0:
+            return scored[0][1]
+    return None
+
+
+def resolve_ggml_device(server_bin: Path, card: dict | None, backend: str) -> str | None:
+    """Query `llama-server --list-devices` to pin the exact Vulkan/ROCm GPU on multi-GPU or iGPU+dGPU hosts."""
+    if backend not in ("vulkan", "rocm") or not card or not card.get("name") or not server_bin.is_file():
+        return None
+    env = dict(os.environ)
+    if backend == "rocm" and sys.platform != "win32":
+        env.setdefault("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    try:
+        result = subprocess.run(
+            [str(server_bin), "--list-devices"],
+            capture_output=True, text=True, timeout=8, creationflags=NO_WINDOW, env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    devices = parse_ggml_devices((result.stdout or "") + "\n" + (result.stderr or ""))
+    return match_ggml_device(devices, card["name"], backend)
+
+
 def build_command(
     config: Config,
     server_bin: Path,
@@ -132,6 +198,7 @@ def build_command(
     kv_v: str,
     backend: str | None = None,
     gpu_index: int | None = None,
+    device_id: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Build the verified llama.cpp b12905 llama-server command line and environment."""
     resolved_backend = backend or ("vulkan" if config.backend == "auto" else config.backend)
@@ -151,6 +218,10 @@ def build_command(
         "--n-gpu-layers", "99",
         "--split-mode", "none",
         "--main-gpu", "0",
+    ]
+    if device_id:
+        cmd += ["--device", device_id]
+    cmd += [
         "--flash-attn", "on",
         "--cache-type-k", kv_k,
         "--cache-type-v", kv_v,
@@ -401,15 +472,24 @@ class Supervisor:
         preset = PRESETS[preset_name]
         checks: list[dict] = []
 
-        # 1. Detect GPU and resolve backend (CUDA on NVIDIA, Vulkan/ROCm on AMD)
+        # 1. Detect all GPUs, rank relevant GPU, and resolve backend (CUDA on NVIDIA, Vulkan/ROCm on AMD)
         card = None
+        selection = None
         try:
-            rows = gpu.query_once(self.config.gpu_match, timeout=8.0)
-            card = gpu.pick(rows, self.config.gpu_match)
+            rows = gpu.query_once(self.config.gpu_match, timeout=8.0, include_all=True)
+            selection = gpu.select_relevant_gpu(
+                rows,
+                match=self.config.gpu_match,
+                requested_backend=self.config.backend,
+                vision=self.config.vision,
+            )
+            card = selection["card"]
+            if selection["reason"]:
+                self.log.add(f"=== GPU selection: {selection['reason']}", "step")
         except Exception as exc:
             self.warnings.append(f"GPU preflight skipped ({exc}); using default context.")
 
-        backend = resolve_backend(self.config.backend, card)
+        backend = selection["backend"] if selection else resolve_backend(self.config.backend, card)
         gpu_idx = card["index"] if (card and card.get("vendor") == "nvidia") else None
         with self._lock:
             self.backend = backend
@@ -487,6 +567,7 @@ class Supervisor:
                     self.warnings.append("KV cache lowered to q4_0/q4_0 so the model stays fully in VRAM.")
 
         server_bin = Path(install["llama_server"])
+        device_id = resolve_ggml_device(server_bin, card, backend)
         cmd, env = build_command(
             self.config,
             server_bin,
@@ -496,6 +577,7 @@ class Supervisor:
             chosen_v,
             backend=backend,
             gpu_index=gpu_idx,
+            device_id=device_id,
         )
 
         with self._lock:

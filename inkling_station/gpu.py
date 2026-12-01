@@ -1,24 +1,57 @@
-"""GPU monitoring for NVIDIA (RTX 5090 etc. via nvidia-smi) and AMD Radeon (RX 6800 XT via WDDM/sysfs).
+"""GPU discovery, relevance ranking and live monitoring for NVIDIA (nvidia-smi) and AMD/Intel (WDDM / amdgpu sysfs).
 
-Windows:
-- NVIDIA cards are read directly from `nvidia-smi` (exact VRAM, utilization, power, temperature, PCI index).
-- AMD cards (without nvidia-smi) read 64-bit dedicated VRAM from `HardwareInformation.qwMemorySize`
-  (avoiding the 4 GiB 32-bit overflow of Win32_VideoController.AdapterRAM) plus native WDDM counters.
-
-Linux:
-- Combines `nvidia-smi` (when installed) and `/sys/class/drm/card*/device/` (`amdgpu` sysfs).
+At startup, Inkling Station enumerates all physical GPUs (NVIDIA, AMD, Intel) and picks the relevant GPU:
+- Honors an explicit user selection (--gpu / dashboard selector) when set.
+- Otherwise filters out virtual adapters and integrated GPUs, prefers discrete GPUs with >= 10 GiB VRAM
+  that currently have enough free VRAM to fit Inkling 2 Mini, and ranks them by highest VRAM tier
+  (e.g. RTX 5090 32 GB -> CUDA / q4xl-dflash2-32g, RX 6800 XT 16 GB -> Vulkan / iq3-dflash2).
+- If the strongest GPU is occupied by another workload while a second discrete GPU is free and capable,
+  startup selects the free capable GPU and explains why.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
 from pathlib import Path
 
+from .config import (
+    MIN_SUPPORTED_GPU_MIB,
+    fit_context,
+    recommended_preset,
+    resolve_backend,
+)
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+_VIRTUAL_RE = re.compile(
+    r"basic display|virtual|parsec|remote display|citrix|vmware|iddsample|spacedesk|usb\s+display|luminon",
+    re.I,
+)
+_INTEGRATED_RE = re.compile(
+    r"radeon\(tm\)\s+graphics|amd\s+radeon\s+graphics$|vega\s+[3689]\b|vega\s+1[01]\b|"
+    r"uhd\s+graphics|hd\s+graphics|iris\s+(xe|plus|pro)|intel\(r\)\s+graphics|microsoft\s+basic",
+    re.I,
+)
+_DISCRETE_RE = re.compile(
+    r"nvidia|geforce|rtx|gtx|quadro|tesla|titan|a100|h100|h200|l40|b200|"
+    r"radeon\s+(rx|pro|vii|instinct|vega\s+(56|64)|fury|r9|hd\s+[789])|"
+    r"intel\(r\)\s+arc\s+[ab]\d|arc\s+[ab]\d",
+    re.I,
+)
+
+_AMD_PCI_IDS = {
+    "0x73bf": "AMD Radeon RX 6800 XT",
+    "0x73df": "AMD Radeon RX 6700 XT",
+    "0x73ff": "AMD Radeon RX 6600 XT",
+    "0x744c": "AMD Radeon RX 7900 XT/XTX",
+    "0x747e": "AMD Radeon RX 7800 XT",
+    "0x7550": "AMD Radeon RX 9070 XT",
+}
 
 _WIN_GPU_QUERY = r"""
 $ErrorActionPreference = 'SilentlyContinue'
@@ -62,7 +95,7 @@ foreach ($e in $engCounters) {
   }
 }
 
-$controllers = @(Get-CimInstance -ClassName Win32_VideoController | Where-Object { $_.Name -notmatch 'Virtual|Basic Display' })
+$controllers = @(Get-CimInstance -ClassName Win32_VideoController | Where-Object { $_.Name -notmatch 'Virtual|Basic Display|Parsec|Remote Display|Citrix|VMware|IddSample' })
 $luids = @($memByLuid.Keys | Sort-Object { -$memByLuid[$_].used })
 $idx = 0
 foreach ($vc in $controllers) {
@@ -109,7 +142,7 @@ _NV_FIELDS = (
 )
 
 
-def _number(text: str) -> float | None:
+def _number(text) -> float | None:
     try:
         return float(text)
     except (ValueError, TypeError):
@@ -154,13 +187,42 @@ def _query_nvidia(timeout: float = 5.0) -> list[dict]:
 
 def _guess_vendor(name: str) -> str:
     low = name.lower()
-    if "nvidia" in low or "geforce" in low or "rtx" in low or "quadro" in low:
+    if "nvidia" in low or "geforce" in low or "rtx" in low or "gtx" in low or "quadro" in low:
         return "nvidia"
     if "amd" in low or "radeon" in low:
         return "amd"
     if "intel" in low or "arc" in low:
         return "intel"
     return "unknown"
+
+
+def is_virtual(row: dict) -> bool:
+    return bool(_VIRTUAL_RE.search(row.get("name") or ""))
+
+
+def is_discrete(row: dict) -> bool:
+    name = (row.get("name") or "").strip()
+    if not name or is_virtual(row):
+        return False
+    if _INTEGRATED_RE.search(name):
+        return False
+    if row.get("vendor") == "nvidia":
+        return True
+    if _DISCRETE_RE.search(name):
+        return True
+    # High dedicated VRAM (>= 10 GiB) is a strong fallback signal for discrete cards with unusual branding
+    return (row.get("mem_total") or 0) >= MIN_SUPPORTED_GPU_MIB and row.get("vendor") != "unknown"
+
+
+def short_name(card: dict | None) -> str:
+    if not card or not card.get("name"):
+        return "GPU"
+    return (
+        card["name"]
+        .replace("NVIDIA GeForce ", "")
+        .replace("AMD Radeon ", "Radeon ")
+        .strip()
+    )
 
 
 def parse_windows_payload(payload: dict) -> list[dict]:
@@ -177,6 +239,9 @@ def parse_windows_payload(payload: dict) -> list[dict]:
     for idx, adapter in enumerate(adapters):
         if not isinstance(adapter, dict) or not adapter.get("name"):
             continue
+        name = str(adapter["name"])
+        if _VIRTUAL_RE.search(name):
+            continue
         mem_total = _number(adapter.get("mem_total")) or 0.0
         chosen = None
         for c in used_counters:
@@ -188,7 +253,6 @@ def parse_windows_payload(payload: dict) -> list[dict]:
             used_counters.remove(chosen)
         mem_used = _number(chosen.get("mem_used")) if chosen else None
         mem_free = max(0.0, mem_total - mem_used) if (mem_total > 0 and mem_used is not None) else None
-        name = str(adapter["name"])
         rows.append({
             "index": int(adapter.get("index", idx)),
             "name": name,
@@ -245,7 +309,7 @@ def query_linux_sysfs(drm_root: Path = Path("/sys/class/drm")) -> list[dict]:
         product = _read_text(dev / "product_name")
         if not product:
             device_id = (_read_text(dev / "device") or "").lower()
-            product = "AMD Radeon RX 6800 XT" if device_id == "0x73bf" else f"AMD GPU ({device_id or card.name})"
+            product = _AMD_PCI_IDS.get(device_id) or f"AMD GPU ({device_id or card.name})"
             if vendor_id != "0x1002":
                 product = f"GPU {card.name} ({vendor_id}:{device_id})"
         mem_total = round(int(vram_total_s) / (1024 * 1024), 1)
@@ -282,62 +346,202 @@ def query_linux_sysfs(drm_root: Path = Path("/sys/class/drm")) -> list[dict]:
     return rows
 
 
-def query_once(match: str = "", timeout: float = 12.0) -> list[dict]:
-    """Query all available NVIDIA and AMD GPUs (preferring exact nvidia-smi readings for NVIDIA)."""
+def _merge_windows_rows(nv_rows: list[dict], win_rows: list[dict]) -> list[dict]:
+    """Combine exact nvidia-smi rows with non-NVIDIA Windows WDDM adapters without duplicates."""
+    merged: list[dict] = list(nv_rows)
+    nv_names = {r["name"].lower() for r in nv_rows}
+    next_idx = (max((r["index"] for r in nv_rows), default=-1) + 1)
+    for row in win_rows:
+        if row["name"].lower() in nv_names:
+            continue
+        if row.get("vendor") == "nvidia" and nv_rows:
+            continue
+        item = dict(row)
+        item["index"] = next_idx
+        next_idx += 1
+        merged.append(item)
+    return merged
+
+
+def query_once(match: str = "", timeout: float = 12.0, include_all: bool = False) -> list[dict]:
+    """Query available GPUs.
+
+    When include_all=True (startup discovery, --check, --dry-run, setup), enumerates ALL NVIDIA and AMD/Intel
+    adapters so mixed-vendor and iGPU+dGPU machines are always evaluated completely.
+    """
     if os.name == "nt":
         nv_rows = _query_nvidia(timeout=min(timeout, 5.0))
-        if match and any(match.lower() in r["name"].lower() for r in nv_rows):
+        if not include_all and match and any(match.lower() in r["name"].lower() for r in nv_rows):
             return nv_rows
-        if nv_rows and not (match and any(k in match.lower() for k in ("amd", "radeon", "6800", "7900", "9070"))):
+        if not include_all and nv_rows and not match:
             return nv_rows
         try:
             win_rows = _query_windows(timeout=timeout)
         except Exception:
             win_rows = []
-        nv_by_name = {r["name"].lower(): r for r in nv_rows}
-        rows: list[dict] = []
-        for row in win_rows:
-            nv = nv_by_name.get(row["name"].lower())
-            rows.append(nv if nv else row)
-        if not rows and nv_rows:
-            rows = nv_rows
-        return rows
+        return _merge_windows_rows(nv_rows, win_rows)
 
     nv_rows = _query_nvidia(timeout=min(timeout, 5.0))
     sysfs_rows = query_linux_sysfs()
     return nv_rows + sysfs_rows
 
 
-def _is_discrete(row: dict) -> bool:
-    name = (row.get("name") or "").lower()
-    if row.get("vendor") == "nvidia":
-        return True
-    if any(tag in name for tag in ("radeon rx", "radeon pro", "instinct", "arc a", "arc b")):
-        return True
-    return False
+def _best_fitting_preset_now(mem_free: float | None, preferred: str, vision: bool = False) -> str | None:
+    """Return the highest-tier preset that fits in current free VRAM right now, or None."""
+    if mem_free is None:
+        return preferred
+    order = [preferred] + [p for p in ("q4xl-dflash2-32g", "iq3-dflash2", "iq2-128k-dflash2") if p != preferred]
+    for candidate in order:
+        if fit_context(mem_free, candidate, vision=vision) is not None:
+            return candidate
+    return None
+
+
+def annotate_gpus(rows: list[dict], requested_backend: str = "auto", vision: bool = False) -> list[dict]:
+    """Annotate every detected GPU with discreteness, VRAM eligibility, backend, preset, and live fit."""
+    out: list[dict] = []
+    for raw in rows:
+        if is_virtual(raw):
+            continue
+        row = dict(raw)
+        mem_total = row.get("mem_total") or 0.0
+        mem_free = row.get("mem_free")
+        disc = is_discrete(row)
+        supported = mem_total >= MIN_SUPPORTED_GPU_MIB
+        backend = resolve_backend(requested_backend, row)
+        rec_preset = recommended_preset(mem_total if mem_total > 0 else None)
+        free_preset = _best_fitting_preset_now(mem_free, rec_preset, vision=vision) if supported else None
+        fits_now = bool(supported and free_preset is not None)
+        if not disc:
+            role = "integrated"
+        elif not supported:
+            role = "too_small"
+        elif fits_now:
+            role = "eligible"
+        else:
+            role = "busy"
+        row.update({
+            "short_name": short_name(row),
+            "discrete": disc,
+            "supported": supported,
+            "backend": backend,
+            "recommended_preset": rec_preset,
+            "free_fit_preset": free_preset,
+            "fits_now": fits_now,
+            "role": role,
+            "selected": False,
+        })
+        out.append(row)
+    return out
+
+
+def select_relevant_gpu(
+    rows: list[dict],
+    match: str = "",
+    requested_backend: str = "auto",
+    vision: bool = False,
+) -> dict:
+    """Determine which detected GPU is relevant for Inkling 2 Mini at startup.
+
+    Returns {card, all_gpus, auto, backend, recommended_preset, reason}.
+    """
+    annotated = annotate_gpus(rows, requested_backend=requested_backend, vision=vision)
+    if not annotated:
+        fallback_backend = "vulkan" if requested_backend == "auto" else requested_backend
+        return {
+            "card": None,
+            "all_gpus": [],
+            "auto": not bool(match),
+            "backend": fallback_backend,
+            "recommended_preset": "iq3-dflash2",
+            "reason": f"No GPU detected (filter: '{match}')" if match else "No GPU detected",
+        }
+
+    chosen: dict | None = None
+    auto = True
+    reason = ""
+
+    if match:
+        low = match.lower()
+        for row in annotated:
+            if low in row["name"].lower() or low == str(row["index"]):
+                chosen = row
+                auto = False
+                gib = (row.get("mem_total") or 0) / 1024.0
+                reason = f"Pinned by user: {row['short_name']} ({gib:.1f} GiB, {row['backend']})"
+                break
+
+    if chosen is None:
+        capable_free = [r for r in annotated if r["discrete"] and r["supported"] and r["fits_now"]]
+        capable_all = [r for r in annotated if r["discrete"] and r["supported"]]
+        discrete_all = [r for r in annotated if r["discrete"]]
+
+        def rank_key(r: dict) -> tuple:
+            # Prefer highest VRAM tier, then highest free VRAM
+            return (r.get("mem_total") or 0.0, r.get("mem_free") or 0.0)
+
+        if capable_free:
+            chosen = max(capable_free, key=rank_key)
+            strongest = max(capable_all, key=rank_key)
+            free_gib = (chosen.get("mem_free") or 0) / 1024.0
+            total_gib = (chosen.get("mem_total") or 0) / 1024.0
+            preset_pick = chosen["free_fit_preset"] or chosen["recommended_preset"]
+            if strongest is not chosen:
+                s_free = (strongest.get("mem_free") or 0) / 1024.0
+                reason = (
+                    f"Auto-selected {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}, "
+                    f"{free_gib:.1f} GiB free -> {preset_pick}) because {strongest['short_name']} only has {s_free:.1f} GiB free"
+                )
+            else:
+                skipped = []
+                for r in annotated:
+                    if r is chosen:
+                        continue
+                    if not r["discrete"]:
+                        tag = "integrated"
+                    elif r["supported"]:
+                        tag = "smaller"
+                    else:
+                        tag = f"{(r.get('mem_total') or 0) / 1024.0:.0f} GiB"
+                    skipped.append(f"{r['short_name']} ({tag})")
+                skip_text = f"; skipped {', '.join(skipped)}" if skipped else ""
+                reason = (
+                    f"Auto-selected {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}, "
+                    f"{free_gib:.1f} GiB free -> {preset_pick}){skip_text}"
+                )
+        elif capable_all:
+            chosen = max(capable_all, key=rank_key)
+            total_gib = (chosen.get("mem_total") or 0) / 1024.0
+            free_gib = (chosen.get("mem_free") or 0) / 1024.0
+            reason = (
+                f"Selected primary GPU {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}), "
+                f"but only {free_gib:.1f} GiB VRAM is currently free"
+            )
+        else:
+            pool = discrete_all if discrete_all else annotated
+            chosen = max(pool, key=rank_key)
+            total_gib = (chosen.get("mem_total") or 0) / 1024.0
+            reason = (
+                f"Detected {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}) -- "
+                f"below the ~10 GiB VRAM minimum for full GPU offload"
+            )
+
+    chosen["selected"] = True
+    chosen["role"] = "primary"
+    chosen_preset = chosen["free_fit_preset"] or chosen["recommended_preset"]
+    return {
+        "card": chosen,
+        "all_gpus": annotated,
+        "auto": auto,
+        "backend": chosen["backend"],
+        "recommended_preset": chosen_preset,
+        "reason": reason,
+    }
 
 
 def pick(rows: list[dict], match: str = "") -> dict | None:
-    if not rows:
-        return None
-    if match:
-        for row in rows:
-            if match.lower() in row["name"].lower():
-                return row
-    discrete = [r for r in rows if _is_discrete(r)]
-    pool = discrete if discrete else rows
-    return max(pool, key=lambda r: r.get("mem_total") or 0)
-
-
-def short_name(card: dict | None) -> str:
-    if not card or not card.get("name"):
-        return "GPU"
-    return (
-        card["name"]
-        .replace("NVIDIA GeForce ", "")
-        .replace("AMD Radeon ", "Radeon ")
-        .strip()
-    )
+    """Pick the most relevant GPU row (backwards-compatible wrapper around select_relevant_gpu)."""
+    return select_relevant_gpu(rows, match=match)["card"]
 
 
 def gpu_processes(timeout: float = 15.0, max_mib: float = 0.0) -> list[dict]:
@@ -366,16 +570,48 @@ def gpu_processes(timeout: float = 15.0, max_mib: float = 0.0) -> list[dict]:
 
 
 class GpuMonitor:
-    """Background poller for the selected GPU (NVIDIA or AMD)."""
+    """Startup GPU discovery plus lightweight background poller for the relevant GPU."""
 
-    def __init__(self, match: str = "", interval: float = 1.5) -> None:
+    def __init__(self, match: str = "", interval: float = 1.5, requested_backend: str = "auto", vision: bool = False) -> None:
         self.match = match
         self.interval = interval
+        self.requested_backend = requested_backend
+        self.vision = vision
         self.latest: dict | None = None
         self.all_gpus: list[dict] = []
+        self.selection: dict | None = None
         self.error: str | None = None
+        self._active_name: str = ""
+        self._poll_count = 0
+        self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="gpu-monitor", daemon=True)
+
+    def discover_now(self, timeout: float = 8.0) -> dict:
+        """Synchronously discover ALL GPUs and select the relevant one (called at startup and on GPU switch)."""
+        try:
+            rows = query_once(self.match, timeout=timeout, include_all=True)
+            sel = select_relevant_gpu(rows, match=self.match, requested_backend=self.requested_backend, vision=self.vision)
+            card = sel["card"]
+            if card is not None:
+                card["t"] = round(time.time(), 3)
+            with self._lock:
+                self.all_gpus = sel["all_gpus"]
+                self.selection = sel
+                self.latest = card
+                self._active_name = card["name"] if card else ""
+                self.error = None if card is not None else sel["reason"]
+            return sel
+        except Exception as exc:
+            with self._lock:
+                self.error = f"GPU query failed: {exc}"
+            return select_relevant_gpu([], match=self.match, requested_backend=self.requested_backend, vision=self.vision)
+
+    def set_match(self, match: str) -> dict:
+        with self._lock:
+            self.match = match
+            self._active_name = ""
+        return self.discover_now()
 
     def start(self) -> None:
         self._thread.start()
@@ -387,16 +623,38 @@ class GpuMonitor:
         while not self._stop.is_set():
             started = time.time()
             try:
-                rows = query_once(self.match, timeout=8.0)
-                self.all_gpus = rows
-                chosen = pick(rows, self.match)
-                if chosen is not None:
-                    chosen["t"] = round(time.time(), 3)
-                    self.latest = chosen
-                    self.error = None
+                with self._lock:
+                    cur = self.latest
+                    match = self.match
+                    active_name = self._active_name
+                if not active_name:
+                    self.discover_now(timeout=8.0)
                 else:
-                    self.error = f"No GPU found (filter: '{self.match}')" if self.match else "No GPU detected"
+                    # Fast nvidia-smi between full scans when tracking an NVIDIA card; never flip GPU mid-session
+                    full_scan = (self._poll_count % 20 == 0) or (cur is None) or (cur.get("vendor") != "nvidia")
+                    rows = query_once(match or active_name, timeout=8.0, include_all=full_scan)
+                    if not full_scan and self.all_gpus:
+                        nv_by_idx = {r["index"]: r for r in rows if r.get("vendor") == "nvidia"}
+                        rows = [nv_by_idx.get(g["index"], g) if g.get("vendor") == "nvidia" else g for g in self.all_gpus]
+                    annotated = annotate_gpus(rows, requested_backend=self.requested_backend, vision=self.vision)
+                    card = next((r for r in annotated if r["name"].lower() == active_name.lower()), None)
+                    if card is None and annotated:
+                        card = select_relevant_gpu(rows, match=match, requested_backend=self.requested_backend, vision=self.vision)["card"]
+                    if card is not None:
+                        card["selected"] = True
+                        card["role"] = "primary"
+                        card["t"] = round(time.time(), 3)
+                        with self._lock:
+                            self.all_gpus = annotated
+                            self.latest = card
+                            self._active_name = card["name"]
+                            self.error = None
+                    else:
+                        with self._lock:
+                            self.error = f"GPU '{active_name}' not found"
             except Exception as exc:
-                self.error = f"GPU query failed: {exc}"
+                with self._lock:
+                    self.error = f"GPU query failed: {exc}"
+            self._poll_count += 1
             wait = max(0.2, self.interval - (time.time() - started))
             self._stop.wait(wait)

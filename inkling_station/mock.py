@@ -207,12 +207,63 @@ class MockEngine:
 class MockGpuMonitor:
     def __init__(self, preset: str = "iq3-dflash2") -> None:
         self.preset = preset
+        self.match = ""
         self.error: str | None = None
         self.latest: dict | None = None
+        self.all_gpus: list[dict] = []
+        self.selection: dict | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
+    def _build_rows(self, dt: float = 0.0) -> list[dict]:
+        is_5090 = "32g" in self.preset
+        primary = {
+            "index": 0,
+            "name": "NVIDIA GeForce RTX 5090 (Mock)" if is_5090 else "AMD Radeon RX 6800 XT (Mock)",
+            "short_name": "RTX 5090 (Mock)" if is_5090 else "Radeon RX 6800 XT (Mock)",
+            "vendor": "nvidia" if is_5090 else "amd",
+            "discrete": True,
+            "supported": True,
+            "backend": "cuda" if is_5090 else "vulkan",
+            "recommended_preset": "q4xl-dflash2-32g" if is_5090 else "iq3-dflash2",
+            "free_fit_preset": "q4xl-dflash2-32g" if is_5090 else "iq3-dflash2",
+            "fits_now": True,
+            "role": "primary",
+            "selected": True,
+            "util": round(88.0 + 6.0 * math.sin(dt / 2.0), 1),
+            "mem_used": 23800.0 if is_5090 else 13420.0,
+            "mem_total": 32607.0 if is_5090 else 16384.0,
+            "mem_free": 8807.0 if is_5090 else 2964.0,
+            "power": round((310.0 if is_5090 else 215.0) + 18.0 * math.sin(dt / 3.0), 1),
+            "power_limit": 400.0 if is_5090 else 300.0,
+            "temp": round(66.0 + 2.0 * math.sin(dt / 5.0), 1),
+            "fan": 45.0,
+            "source": "mock",
+            "t": round(time.time(), 3),
+        }
+        return [primary]
+
+    def discover_now(self, timeout: float = 8.0) -> dict:
+        rows = self._build_rows(0.0)
+        card = rows[0]
+        self.all_gpus = rows
+        self.latest = card
+        self.selection = {
+            "card": card,
+            "all_gpus": rows,
+            "auto": not bool(self.match),
+            "backend": card["backend"],
+            "recommended_preset": card["recommended_preset"],
+            "reason": f"Mock GPU: {card['short_name']} ({card['backend']})",
+        }
+        return self.selection
+
+    def set_match(self, match: str) -> dict:
+        self.match = match
+        return self.discover_now()
+
     def start(self) -> None:
+        self.discover_now()
         self._thread.start()
 
     def stop(self) -> None:
@@ -220,22 +271,8 @@ class MockGpuMonitor:
 
     def _run(self) -> None:
         t0 = time.time()
-        is_5090 = "32g" in self.preset
         while not self._stop.is_set():
-            dt = time.time() - t0
-            self.latest = {
-                "index": 0,
-                "name": "NVIDIA GeForce RTX 5090 (Mock)" if is_5090 else "AMD Radeon RX 6800 XT (Mock)",
-                "vendor": "nvidia" if is_5090 else "amd",
-                "util": round(88.0 + 6.0 * math.sin(dt / 2.0), 1),
-                "mem_used": 23800.0 if is_5090 else 13420.0,
-                "mem_total": 32607.0 if is_5090 else 16384.0,
-                "mem_free": 8807.0 if is_5090 else 2964.0,
-                "power": round((310.0 if is_5090 else 215.0) + 18.0 * math.sin(dt / 3.0), 1),
-                "power_limit": 400.0 if is_5090 else 300.0,
-                "temp": round(66.0 + 2.0 * math.sin(dt / 5.0), 1),
-                "fan": 45.0,
-                "source": "mock",
-                "t": round(time.time(), 3),
-            }
+            rows = self._build_rows(time.time() - t0)
+            self.all_gpus = rows
+            self.latest = rows[0]
             self._stop.wait(1.0)

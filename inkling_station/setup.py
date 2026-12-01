@@ -1,34 +1,48 @@
 """First-run setup state machine for Inkling Station (native CUDA 13.5 or Vulkan, no WSL required).
 
-Downloads the pinned llama.cpp release (b12905) matching the detected GPU vendor plus the
-Mainline_Support target and speculative drafter GGUFs with live byte progress and resume support.
+Discovers all GPUs at startup, selects the relevant GPU, downloads the pinned llama.cpp release (b12905)
+matching that GPU's backend plus the Mainline_Support target and speculative drafter GGUFs with live byte
+progress and resume support, and installs the Windows executable (if running from Downloads) automatically.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import threading
 import time
 from pathlib import Path
 from typing import Callable
 
-from . import gpu, provision
+from . import gpu, installer, provision
 from .config import (
     ARTIFACTS,
     LLAMA_CPP_TAG,
     PRESETS,
     Config,
     fit_context,
-    recommended_preset,
-    resolve_backend,
     save_settings,
+    suggest_models_dir,
 )
 
 MIN_FREE_GB = 18
 
 
 def suggest_location(config: Config) -> str:
-    return str(config.resolved_models_dir())
+    return suggest_models_dir(config)
+
+
+def uninstall_message(config: Config) -> str:
+    folder = config.models_dir or suggest_location(config)
+    if os.name != "nt":
+        return (
+            "Inkling Station is removed: the launcher, the menu entry and the app files. "
+            f"The engine and models are kept.\nTo delete them too: rm -rf {folder}"
+        )
+    return (
+        "Inkling Station is removed when you close this message. The engine and models are kept.\n\n"
+        f"To delete them too, delete the folder: {folder}"
+    )
 
 
 def _backend_label(backend: str) -> str:
@@ -47,6 +61,7 @@ class Setup:
         self.preset = config.preset
         self.backend = "vulkan" if config.backend == "auto" else config.backend
         self.detected_gpu: dict | None = None
+        self.gpu_selection: dict | None = None
         self.checks: list[dict] = []
         self.steps: list[dict] = []
         self.location = suggest_location(config)
@@ -59,12 +74,14 @@ class Setup:
         self._step_started: dict[str, float] = {}
 
     def _reset_steps(self) -> None:
-        step_defs = (
+        step_defs = [
             ("engine", _backend_label(self.backend), 10 if self.backend == "cuda" else 6),
             ("target", "Inkling 2 Mini target (Mainline GGUF)", 73),
             ("drafter", "Speculative drafter (DFlash2 / DSpark)", 12),
             ("verify", "Verify sizes and provenance", 5),
-        )
+        ]
+        if installer.install_needed():
+            step_defs.append(("app", "Install Inkling Station & shortcuts", 2))
         self.steps = [
             {"id": sid, "label": label, "weight": weight, "status": "pending", "seconds": 0.0, "progress": None}
             for sid, label, weight in step_defs
@@ -85,21 +102,43 @@ class Setup:
                         step["progress"] = progress
                     break
 
-    def check(self, preset_name: str | None = None) -> str:
+    def install_app_only(self) -> None:
+        """Update the installed Windows exe silently when models and engine are already ready."""
+        if not installer.install_needed():
+            return
+        try:
+            target = installer.install_app()
+            self.log.add(f"--- App installed/updated: {target}", "step")
+        except Exception as exc:
+            self.log.add(f"WARNING: Could not update installed app ({exc}); continuing from current exe.", "warn")
+
+    def check(self, preset_name: str | None = None, gpu_selection: dict | None = None) -> str:
         if self.config.mock:
             self.state = "off"
             return self.state
 
-        try:
-            rows = gpu.query_once(self.config.gpu_match, timeout=6.0)
-            card = gpu.pick(rows, self.config.gpu_match)
-        except Exception:
-            card = None
+        if gpu_selection is None:
+            try:
+                rows = gpu.query_once(self.config.gpu_match, timeout=8.0, include_all=True)
+                gpu_selection = gpu.select_relevant_gpu(
+                    rows,
+                    match=self.config.gpu_match,
+                    requested_backend=self.config.backend,
+                    vision=self.config.vision,
+                )
+            except Exception:
+                gpu_selection = gpu.select_relevant_gpu(
+                    [],
+                    match=self.config.gpu_match,
+                    requested_backend=self.config.backend,
+                    vision=self.config.vision,
+                )
 
-        resolved_backend = resolve_backend(self.config.backend, card)
+        card = gpu_selection["card"]
+        resolved_backend = gpu_selection["backend"]
         if preset_name is None:
-            if not self.config.preset_explicit and card and card.get("mem_total"):
-                preset_name = recommended_preset(card["mem_total"])
+            if not self.config.preset_explicit and card is not None:
+                preset_name = gpu_selection["recommended_preset"]
                 self.config.preset = preset_name
             else:
                 preset_name = self.config.preset
@@ -107,27 +146,27 @@ class Setup:
         self.preset = preset_name
         self.backend = resolved_backend
         self.detected_gpu = card
+        self.gpu_selection = gpu_selection
 
         install = provision.check_installation(self.config, preset_name, backend=resolved_backend)
         checks: list[dict] = []
 
-        # 1. GPU & VRAM fit check
+        # 1. Relevant GPU & VRAM fit check
         if card and card.get("mem_total"):
-            gib = card["mem_total"] / 1024.0
             fit_card = fit_context(card["mem_total"] * 0.94, preset_name, vision=self.config.vision)
             checks.append({
-                "label": "GPU",
+                "label": "Relevant GPU",
                 "ok": fit_card is not None,
                 "warn": fit_card is None,
                 "blocking": False,
                 "detail": (
-                    f"{card['name']} ({gib:.1f} GiB VRAM, backend: {resolved_backend})"
+                    gpu_selection["reason"]
                     + ("" if fit_card else f" — preset '{preset_name}' exceeds VRAM; pick a smaller tier")
                 ),
             })
         else:
             checks.append({
-                "label": "GPU",
+                "label": "Relevant GPU",
                 "ok": True,
                 "warn": True,
                 "blocking": False,
@@ -189,6 +228,9 @@ class Setup:
             "detail": "All files present and size-verified" if not missing else
                       "Missing: " + ", ".join(ARTIFACTS[k]["local"] for k in missing),
         })
+
+        if install["ready"] and installer.install_needed():
+            self.install_app_only()
 
         with self._lock:
             self.checks = checks
@@ -299,6 +341,18 @@ class Setup:
             if not result["ready"]:
                 raise RuntimeError("Verification failed: missing files after download.")
             self._set_step("verify", "done")
+
+            # 5. Install Windows exe & shortcuts if running from an unpacked release exe
+            if installer.install_needed():
+                self._set_step("app", "active")
+                try:
+                    target = installer.install_app()
+                    self.log.add(f"--- App installed: {target}", "step")
+                    self._set_step("app", "done")
+                except Exception as exc:
+                    self.log.add(f"WARNING: App shortcut installation skipped ({exc}).", "warn")
+                    self._set_step("app", "skipped")
+
             with self._lock:
                 self.fresh = True
                 self.state = "done"

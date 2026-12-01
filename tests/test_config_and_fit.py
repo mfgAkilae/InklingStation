@@ -19,8 +19,9 @@ from inkling_station.config import (
     recommended_preset,
     resolve_backend,
 )
+from inkling_station import installer
 from inkling_station.provision import llama_release_assets
-from inkling_station.supervisor import build_command
+from inkling_station.supervisor import build_command, match_ggml_device, parse_ggml_devices
 
 
 class FitContextTests(unittest.TestCase):
@@ -172,6 +173,31 @@ class CommandBuilderAndAssetsTests(unittest.TestCase):
                 art["remote"].startswith("Mainline_Support/"),
                 f"Preset {name} must reference a Mainline_Support/ target for stock llama.cpp",
             )
+
+    def test_ggml_device_list_parsing_and_vulkan_device_pinning(self) -> None:
+        sample = """
+Available devices:
+  Vulkan0: AMD Radeon(TM) Graphics (512 MiB, 420 MiB free)
+  Vulkan1: AMD Radeon RX 6800 XT (16384 MiB, 15200 MiB free)
+  ROCm0: AMD Radeon RX 6800 XT (16384 MiB, 15200 MiB free)
+"""
+        devices = parse_ggml_devices(sample)
+        self.assertEqual(len(devices), 3)
+        self.assertEqual(match_ggml_device(devices, "AMD Radeon RX 6800 XT", "vulkan"), "Vulkan1")
+        self.assertEqual(match_ggml_device(devices, "AMD Radeon RX 6800 XT", "rocm"), "ROCm0")
+
+        cfg = Config(preset="iq3-dflash2", backend="vulkan")
+        cmd, _ = build_command(
+            cfg, Path("/bin/llama-server"), "iq3-dflash2", 65536, "q8_0", "q4_0",
+            backend="vulkan", device_id="Vulkan1",
+        )
+        self.assertIn("--device Vulkan1", " ".join(cmd))
+
+    def test_installer_desktop_entry_and_paths(self) -> None:
+        entry = installer.desktop_entry("/home/user/.local/bin/inkling-station")
+        self.assertIn("Name=Inkling Station", entry)
+        self.assertIn('Exec="/home/user/.local/bin/inkling-station"', entry)
+        self.assertEqual(installer.installed_exe().name, "Inkling-Station.exe")
 
 
 if __name__ == "__main__":

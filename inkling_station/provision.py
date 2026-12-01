@@ -23,6 +23,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 
+from . import __version__
 from .config import (
     ARTIFACTS,
     LLAMA_CPP_LINUX_CUDA_ASSET,
@@ -36,7 +37,7 @@ from .config import (
     Config,
 )
 
-USER_AGENT = "inkling-station/0.2.0"
+USER_AGENT = f"inkling-station/{__version__}"
 CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 

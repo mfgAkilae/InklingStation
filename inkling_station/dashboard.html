@@ -236,6 +236,10 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
 
     <section class="panel" aria-label="GPU">
       <div class="row-between"><h2 id="gpuName">GPU</h2><span class="hint" id="gpuNote"></span></div>
+      <div id="gpuSelectRow" style="margin-top:8px" hidden>
+        <select id="gpuSelect" aria-label="Target GPU" style="width:100%"></select>
+      </div>
+      <p class="hint" id="gpuReason" style="margin:6px 0 0" hidden></p>
       <div class="vram">
         <div class="row-between" style="margin-top:10px"><span><span class="num" id="vramUsed">–</span> <small id="vramTotal"></small></span><small>VRAM in use</small></div>
         <div class="meter"><i id="vramBar" style="width:0"></i></div>
@@ -570,7 +574,38 @@ function renderSetup(s) {
 function renderGpu(s) {
   const g = s.gpu;
   $("gpuName").textContent = g ? g.name.replace("AMD Radeon ", "Radeon ").replace("NVIDIA GeForce ", "") : "GPU";
-  $("gpuNote").textContent = g ? (g.source || "") : (s.gpu_error || "no GPU metrics");
+  $("gpuNote").textContent = g ? `${g.backend || s.station.backend || ""} · ${g.source || ""}`.replace(/^ · | · $/g, "") : (s.gpu_error || "no GPU metrics");
+  const gpus = s.gpus || [];
+  const sel = s.gpu_selection || {};
+  const row = $("gpuSelectRow");
+  const select = $("gpuSelect");
+  if (gpus.length > 1) {
+    row.hidden = false;
+    const busy = ["preflight", "starting", "ready", "stopping"].includes(s.state) || (s.setup && s.setup.state === "running");
+    select.disabled = busy;
+    const sig = gpus.map((x) => `${x.name}:${x.role}:${Math.round((x.mem_total || 0) / 1024)}`).join("|");
+    if (select.dataset.sig !== sig) {
+      select.dataset.sig = sig;
+      const opts = [`<option value="">Auto (relevant GPU)</option>`];
+      for (const item of gpus) {
+        const gib = item.mem_total ? `${nf1.format(item.mem_total / 1024)} GiB` : "? GiB";
+        const tag = !item.discrete ? "iGPU" : !item.supported ? "too small" : item.role === "busy" ? "busy" : (item.backend || "");
+        opts.push(`<option value="${esc(item.name)}">${esc(item.short_name || item.name)} (${gib} · ${esc(tag)})</option>`);
+      }
+      select.innerHTML = opts.join("");
+    }
+    const desired = sel.gpu_match || "";
+    if (document.activeElement !== select && select.value !== desired) select.value = desired;
+  } else {
+    row.hidden = true;
+  }
+  const reasonEl = $("gpuReason");
+  if (sel.reason) {
+    reasonEl.hidden = false;
+    reasonEl.textContent = sel.reason;
+  } else {
+    reasonEl.hidden = true;
+  }
   if (g && g.mem_total) {
     const used = g.mem_used || 0;
     const share = used / g.mem_total;
@@ -797,6 +832,11 @@ $("preset").addEventListener("change", () => {
   if (["idle", "stopped", "blocked", "failed"].includes(s.state) || inSetup(s)) {
     act("/api/setup/check", { preset: $("preset").value });
   }
+});
+$("gpuSelect").addEventListener("change", () => {
+  const s = store.state;
+  if (!s) return;
+  act("/api/gpu/select", { gpu_match: $("gpuSelect").value });
 });
 $("primary").addEventListener("click", () => {
   const s = store.state;

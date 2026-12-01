@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import string
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import installer
 
 MODEL_ID = "inkling-2-mini"
 MODEL_TITLE = "Inkling 2 Mini"
@@ -267,6 +271,39 @@ PRESETS: dict[str, dict] = {
 
 VALID_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 VALID_BACKENDS = ("auto", "cuda", "vulkan", "rocm")
+MIN_SUPPORTED_GPU_MIB = 10_000  # Minimum dedicated VRAM to fit Inkling 2 Mini (iq2-128k-dflash2) in GPU memory
+
+
+def is_local_drive(root: str) -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(root) == 3  # DRIVE_FIXED
+    except Exception:
+        return True
+
+
+def suggest_models_dir(config: Config) -> str:
+    """Default folder for GGUF models: explicit config, checkout/models, or largest local Windows drive."""
+    if config.models_dir:
+        return config.models_dir
+    if not installer.is_packaged():
+        return str(app_dir() / "models")
+    if os.name != "nt":
+        return str(data_dir() / "models")
+    best, free = "C", -1
+    for letter in string.ascii_uppercase[2:]:
+        root = f"{letter}:\\"
+        if not is_local_drive(root):
+            continue
+        try:
+            usage = shutil.disk_usage(root)
+        except OSError:
+            continue
+        if usage.free > free:
+            best, free = letter, usage.free
+    return f"{best}:\\InklingStation\\models"
 
 
 def recommended_preset(mem_total_mib: float | None) -> str:
@@ -393,6 +430,8 @@ class Config:
         return f"http://127.0.0.1:{self.api_port}/v1"
 
     def resolved_work_dir(self) -> Path:
+        if installer.is_packaged():
+            return data_dir()
         return app_dir()
 
     def resolved_models_dir(self) -> Path:
