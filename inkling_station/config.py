@@ -819,6 +819,21 @@ def tailored_catalog(
         vram_total = round(vram_weights + vram_kv, 1)
         headroom = round(max(0.0, gpu_total_gib - vram_total), 1)
         denom = max(1.0, gpu_total_gib)
+        spec_effective = preset["spec_type"] if spec_enabled else "none"
+        drafter_why = {
+            "ngram-mod,draft-dflash2": (
+                "Stacks zero-VRAM prompt n-gram matching (big wins on code edits and refactors) with a "
+                "5-layer DFlash2 block-diffusion drafter proposing up to 7 tokens per verification pass."
+            ),
+            "ngram-mod,draft-dspark": (
+                "Stacks zero-VRAM prompt n-gram matching with DSpark's lightweight Markov prediction head "
+                "(up to 5 draft tokens per pass) for minimal draft-step latency."
+            ),
+            "ngram-mod": (
+                "Runs zero-VRAM prompt n-gram speculative decoding (up to 16 tokens) — accelerates file edits "
+                "while dedicating 100% of VRAM to higher-precision weights and context."
+            ),
+        }.get(spec_effective, "Speculative decoding is disabled (--no-spec); every token runs a standard target pass.")
         items.append({
             "id": preset_id,
             "title": preset["title"],
@@ -850,7 +865,8 @@ def tailored_catalog(
             "files": file_rows,
             "installed": installed,
             "drafter_label": preset["drafter_label"] if spec_enabled else "speculative decoding off",
-            "spec_type": preset["spec_type"] if spec_enabled else "none",
+            "drafter_why": drafter_why,
+            "spec_type": spec_effective,
             "target_repo": ARTIFACTS[preset["target"]]["repo"],
             "quality_score": preset["quality_score"],
             "quality_label": preset["quality_label"],

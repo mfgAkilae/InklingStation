@@ -162,6 +162,8 @@ class Station:
         self.supervisor.kv_k = PRESETS[preset]["kv_k"]
         self.supervisor.kv_v = PRESETS[preset]["kv_v"]
         self.supervisor.backend = backend
+        if hasattr(self.supervisor, "facts") and isinstance(self.supervisor.facts, dict):
+            self.supervisor.facts["backend"] = backend
         self.setup.preset = preset
         self.setup.backend = backend
         self.setup.gpu_selection = sel
