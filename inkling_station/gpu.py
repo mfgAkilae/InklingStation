@@ -390,7 +390,15 @@ def _best_fitting_preset_now(mem_free: float | None, preferred: str, vision: boo
     """Return the highest-tier preset that fits in current free VRAM right now, or None."""
     if mem_free is None:
         return preferred
-    order = [preferred] + [p for p in ("q4xl-dflash2-32g", "iq3-dflash2", "iq2-128k-dflash2") if p != preferred]
+    fallbacks = (
+        "nvfp4-dflash2-32g",
+        "q4xl-dflash2-32g",
+        "iq4xs-dflash2-24g",
+        "iq3-dflash2",
+        "q2xl-dflash2-12g",
+        "iq2-128k-dflash2",
+    )
+    order = [preferred] + [p for p in fallbacks if p != preferred]
     for candidate in order:
         if fit_context(mem_free, candidate, vision=vision) is not None:
             return candidate
@@ -409,7 +417,7 @@ def annotate_gpus(rows: list[dict], requested_backend: str = "auto", vision: boo
         disc = is_discrete(row)
         supported = mem_total >= MIN_SUPPORTED_GPU_MIB
         backend = resolve_backend(requested_backend, row)
-        rec_preset = recommended_preset(mem_total if mem_total > 0 else None)
+        rec_preset = recommended_preset(mem_total if mem_total > 0 else None, card=row)
         free_preset = _best_fitting_preset_now(mem_free, rec_preset, vision=vision) if supported else None
         fits_now = bool(supported and free_preset is not None)
         if not disc:

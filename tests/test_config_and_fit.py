@@ -9,15 +9,19 @@ from unittest import mock
 
 from inkling_station.config import (
     ARTIFACTS,
+    GGML_ORG_REPO,
     LLAMA_CPP_LINUX_CUDA_ASSET,
     LLAMA_CPP_LINUX_CUDART_ASSET,
     LLAMA_CPP_WIN_CUDA_ASSET,
     LLAMA_CPP_WIN_CUDART_ASSET,
     PRESETS,
+    TARGET_REPO,
     Config,
     fit_context,
+    is_blackwell,
     recommended_preset,
     resolve_backend,
+    tailored_catalog,
 )
 from inkling_station import installer
 from inkling_station.provision import llama_release_assets
@@ -91,17 +95,53 @@ class FitContextTests(unittest.TestCase):
         self.assertGreaterEqual(fit["context"], 24576)
 
     def test_recommended_preset_and_backend_resolution(self) -> None:
-        self.assertEqual(recommended_preset(32607), "q4xl-dflash2-32g")
-        self.assertEqual(recommended_preset(16384), "iq3-dflash2")
-        self.assertEqual(recommended_preset(12288), "iq2-128k-dflash2")
+        nv_5090 = {"name": "NVIDIA GeForce RTX 5090", "vendor": "nvidia", "source": "nvidia-smi", "mem_total": 32607.0, "mem_free": 30000.0}
+        amd_32g = {"name": "AMD Radeon PRO W7900", "vendor": "amd", "source": "windows-wddm", "mem_total": 32768.0, "mem_free": 30500.0}
+        nv_4090 = {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "source": "nvidia-smi", "mem_total": 24564.0, "mem_free": 23000.0}
+        amd_6800 = {"name": "AMD Radeon RX 6800 XT", "vendor": "amd", "source": "windows-wddm", "mem_total": 16384.0, "mem_free": 15200.0}
+        nv_3080 = {"name": "NVIDIA GeForce RTX 3080 Ti", "vendor": "nvidia", "source": "nvidia-smi", "mem_total": 12288.0, "mem_free": 11800.0}
+
+        self.assertTrue(is_blackwell(nv_5090))
+        self.assertFalse(is_blackwell(nv_4090))
+        self.assertEqual(recommended_preset(32607, nv_5090), "nvfp4-dflash2-32g")
+        self.assertEqual(recommended_preset(32768, amd_32g), "q4xl-dflash2-32g")
+        self.assertEqual(recommended_preset(24564, nv_4090), "iq4xs-dflash2-24g")
+        self.assertEqual(recommended_preset(16384, amd_6800), "iq3-dflash2")
+        self.assertEqual(recommended_preset(12288, nv_3080), "q2xl-dflash2-12g")
         self.assertEqual(recommended_preset(None), "iq3-dflash2")
 
-        nv_card = {"name": "NVIDIA GeForce RTX 5090", "vendor": "nvidia", "source": "nvidia-smi"}
-        amd_card = {"name": "AMD Radeon RX 6800 XT", "vendor": "amd", "source": "windows-wddm"}
-        self.assertEqual(resolve_backend("auto", nv_card), "cuda")
-        self.assertEqual(resolve_backend("auto", amd_card), "vulkan")
-        self.assertEqual(resolve_backend("vulkan", nv_card), "vulkan")
-        self.assertEqual(resolve_backend("rocm", amd_card), "rocm")
+        self.assertEqual(resolve_backend("auto", nv_5090), "cuda")
+        self.assertEqual(resolve_backend("auto", amd_6800), "vulkan")
+        self.assertEqual(resolve_backend("vulkan", nv_5090), "vulkan")
+        self.assertEqual(resolve_backend("rocm", amd_6800), "rocm")
+
+    def test_tailored_catalog_matches_each_gpu_tier(self) -> None:
+        nv_5090 = {"name": "NVIDIA GeForce RTX 5090", "vendor": "nvidia", "mem_total": 32607.0, "mem_free": 29000.0}
+        cat_5090 = tailored_catalog(nv_5090, "cuda")
+        self.assertEqual(cat_5090[0]["id"], "nvfp4-dflash2-32g")
+        self.assertTrue(cat_5090[0]["is_default"])
+        tailored_5090 = [m["id"] for m in cat_5090 if m["group"] in ("recommended", "tailored")]
+        self.assertIn("q8xl-dflash2-32g", tailored_5090)
+        self.assertIn("q4xl-dflash2-32g", tailored_5090)
+        self.assertIn("iq3-dflash2", tailored_5090)
+
+        amd_6800 = {"name": "AMD Radeon RX 6800 XT", "vendor": "amd", "mem_total": 16384.0, "mem_free": 15200.0}
+        cat_6800 = tailored_catalog(amd_6800, "vulkan")
+        self.assertEqual(cat_6800[0]["id"], "iq3-dflash2")
+        self.assertTrue(cat_6800[0]["is_default"])
+        tailored_6800 = [m["id"] for m in cat_6800 if m["group"] in ("recommended", "tailored")]
+        self.assertIn("q3xl-ngram", tailored_6800)
+        self.assertIn("q2xl-dflash2-12g", tailored_6800)
+        self.assertNotIn("q8xl-dflash2-32g", tailored_6800)
+        by_id_6800 = {m["id"]: m for m in cat_6800}
+        self.assertEqual(by_id_6800["q8xl-dflash2-32g"]["group"], "too_large")
+        self.assertFalse(by_id_6800["q8xl-dflash2-32g"]["fits_gpu"])
+
+        nv_3080 = {"name": "NVIDIA GeForce RTX 3080 Ti", "vendor": "nvidia", "mem_total": 12288.0, "mem_free": 11800.0}
+        cat_3080 = tailored_catalog(nv_3080, "cuda")
+        self.assertEqual(cat_3080[0]["id"], "q2xl-dflash2-12g")
+        tailored_3080 = [m["id"] for m in cat_3080 if m["group"] in ("recommended", "tailored")]
+        self.assertEqual(tailored_3080, ["q2xl-dflash2-12g", "iq2-128k-dflash2"])
 
 
 class CommandBuilderAndAssetsTests(unittest.TestCase):
@@ -169,10 +209,17 @@ class CommandBuilderAndAssetsTests(unittest.TestCase):
     def test_all_presets_reference_mainline_targets(self) -> None:
         for name, preset in PRESETS.items():
             art = ARTIFACTS[preset["target"]]
-            self.assertTrue(
-                art["remote"].startswith("Mainline_Support/"),
-                f"Preset {name} must reference a Mainline_Support/ target for stock llama.cpp",
-            )
+            if art["repo"] == TARGET_REPO:
+                self.assertTrue(
+                    art["remote"].startswith("Mainline_Support/"),
+                    f"Preset {name} must reference a Mainline_Support/ target for stock llama.cpp",
+                )
+            else:
+                self.assertEqual(
+                    art["repo"],
+                    GGML_ORG_REPO,
+                    f"Preset {name} must come from official {GGML_ORG_REPO} or {TARGET_REPO}/Mainline_Support",
+                )
 
     def test_ggml_device_list_parsing_and_vulkan_device_pinning(self) -> None:
         sample = """

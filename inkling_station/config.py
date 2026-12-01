@@ -1,9 +1,10 @@
-"""Settings, presets (RTX 5090 32 GB & RX 6800 XT 16 GB), VRAM budget model and path helpers."""
+"""Settings, GPU-tailored model catalog (32 GB / 24 GB / 16 GB / 12 GB), VRAM budget model and path helpers."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import string
 import sys
@@ -26,14 +27,35 @@ LLAMA_CPP_WIN_CUDART_ASSET = "cudart-llama-bin-win-cuda-13.5-x64.zip"
 LLAMA_CPP_LINUX_CUDA_ASSET = f"llama-{LLAMA_CPP_TAG}-bin-ubuntu-cuda-13.5-x64.tar.gz"
 LLAMA_CPP_LINUX_CUDART_ASSET = f"cudart-llama-{LLAMA_CPP_TAG}-bin-ubuntu-cuda-13.5-x64.tar.gz"
 
+GGML_ORG_REPO = "ggml-org/Inkling-2-Mini-GGUF"
+GGML_ORG_REV = "0bdc580634ceac4c4d921f452777bf44228de9af"
 TARGET_REPO = "unsloth/Inkling-2-Mini-GGUF"
 TARGET_REV = "8078d149286eec7193795413b9e0643da6d11fa1"
 DFLASH2_REPO = "maternion/Inkling-2-Mini-DFlash2-GGUF"
 DFLASH2_REV = "99bde2f1a9da85b636037de946040c4c98623f08"
 
-# Artifact catalog: all target and DSpark files intentionally come from Mainline_Support/
-# (the root directory uses Unsloth's custom layout, not mainline llama.cpp's inkling2_loop).
+_BLACKWELL_RE = re.compile(r"rtx\s*50\d\d|rtx\s*pro\s*[456]000\s*blackwell|blackwell|\bb[12]00\b|\bgb200\b", re.I)
+
+# Artifact catalog:
+# - Official ggml-org GGUFs use mainline inkling2_loop layout natively.
+# - Unsloth target and DSpark files intentionally come from Mainline_Support/ (renamed to .gguf).
 ARTIFACTS: dict[str, dict] = {
+    "target_nvfp4": {
+        "repo": GGML_ORG_REPO,
+        "rev": GGML_ORG_REV,
+        "remote": "Inkling-2-Mini-NVFP4.gguf",
+        "local": "Inkling-2-Mini-NVFP4.gguf",
+        "bytes": 17_627_963_488,
+        "role": "target",
+    },
+    "target_iq4_nl": {
+        "repo": GGML_ORG_REPO,
+        "rev": GGML_ORG_REV,
+        "remote": "Inkling-2-Mini-IQ4_NL.gguf",
+        "local": "Inkling-2-Mini-IQ4_NL.gguf",
+        "bytes": 17_627_940_768,
+        "role": "target",
+    },
     "target_q8_k_xl": {
         "repo": TARGET_REPO,
         "rev": TARGET_REV,
@@ -50,6 +72,14 @@ ARTIFACTS: dict[str, dict] = {
         "bytes": 17_629_760_736,
         "role": "target",
     },
+    "target_iq4_xs": {
+        "repo": TARGET_REPO,
+        "rev": TARGET_REV,
+        "remote": "Mainline_Support/Inkling-2-Mini-UD-IQ4_XS.gguf_file",
+        "local": "Inkling-2-Mini-UD-IQ4_XS.gguf",
+        "bytes": 15_733_756_512,
+        "role": "target",
+    },
     "target_q3_k_xl": {
         "repo": TARGET_REPO,
         "rev": TARGET_REV,
@@ -64,6 +94,14 @@ ARTIFACTS: dict[str, dict] = {
         "remote": "Mainline_Support/Inkling-2-Mini-UD-IQ3_XXS.gguf_file",
         "local": "Inkling-2-Mini-UD-IQ3_XXS.gguf",
         "bytes": 11_663_310_784,
+        "role": "target",
+    },
+    "target_q2_k_xl": {
+        "repo": TARGET_REPO,
+        "rev": TARGET_REV,
+        "remote": "Mainline_Support/Inkling-2-Mini-UD-Q2_K_XL.gguf_file",
+        "local": "Inkling-2-Mini-UD-Q2_K_XL.gguf",
+        "bytes": 9_138_716_608,
         "role": "target",
     },
     "target_iq2_xxs": {
@@ -137,12 +175,17 @@ MIN_FIT_CONTEXT = 8192
 FIT_STEP = 8192
 
 PRESETS: dict[str, dict] = {
-    # ---- RTX 5090 / 24–32 GB ----
-    "q4xl-dflash2-32g": {
-        "label": "[32 GB] Q4_K_XL + DFlash2 Q8 (262K, RTX 5090 Default)",
+    # ---- RTX 5090 / 32 GB ----
+    "nvfp4-dflash2-32g": {
+        "title": "NVFP4 Official + DFlash2 Q8",
+        "badge": "Blackwell Native",
+        "label": "[32 GB] NVFP4 Official + DFlash2 Q8 (262K, RTX 5090 Default)",
         "tier": "32gb",
-        "target": "target_q4_k_xl",
+        "min_vram_gib": 24,
+        "blackwell_preferred": True,
+        "target": "target_nvfp4",
         "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 262144,
@@ -151,14 +194,18 @@ PRESETS: dict[str, dict] = {
         "batch_size": 4096,
         "ubatch_size": 1024,
         "max_seqs": 1,
-        "variant": "UD-Q4_K_XL + DFlash2 Q8",
-        "note": "RTX 5090 speed sweet spot: 17.6 GB target + DFlash2 Q8 + ngram-mod, up to 262K context with ample VRAM headroom.",
+        "variant": "NVFP4 + DFlash2 Q8",
+        "note": "Official ggml-org checkpoint preserving original NVFP4 experts + Q8_0 attention (KLD 0.0029 vs BF16). Best RTX 5090 default.",
     },
     "q8xl-dflash2-32g": {
+        "title": "UD-Q8_K_XL + DFlash2 BF16",
+        "badge": "Max Quality",
         "label": "[32 GB] Q8_K_XL + DFlash2 BF16 (262K, Max Quality)",
         "tier": "32gb",
+        "min_vram_gib": 28,
         "target": "target_q8_k_xl",
         "drafter": "dflash2_bf16",
+        "drafter_label": "DFlash2 BF16 + ngram-mod",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 262144,
@@ -168,13 +215,37 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 1024,
         "max_seqs": 1,
         "variant": "UD-Q8_K_XL + DFlash2 BF16",
-        "note": "Near-lossless 8-bit weights (22.9 GB) + reference BF16 drafter (1.0 GB) for 32 GB RTX 5090.",
+        "note": "Near-lossless 8-bit dynamic weights (22.9 GB) paired with the unquantized BF16 reference drafter for 32 GB GPUs.",
+    },
+    "q4xl-dflash2-32g": {
+        "title": "UD-Q4_K_XL + DFlash2 Q8",
+        "badge": "Balanced 4-Bit",
+        "label": "[24-32 GB] Q4_K_XL + DFlash2 Q8 (262K)",
+        "tier": "32gb",
+        "min_vram_gib": 22,
+        "target": "target_q4_k_xl",
+        "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 262144,
+        "kv_k": "q8_0",
+        "kv_v": "q8_0",
+        "batch_size": 4096,
+        "ubatch_size": 1024,
+        "max_seqs": 1,
+        "variant": "UD-Q4_K_XL + DFlash2 Q8",
+        "note": "Unsloth Dynamic 4-bit XL (17.6 GB) + DFlash2 Q8 + ngram-mod. Great universal 4-bit choice for 24-32 GB NVIDIA & AMD GPUs.",
     },
     "q4xl-dspark-32g": {
-        "label": "[32 GB] Q4_K_XL + DSpark Q8 (262K, A/B)",
+        "title": "UD-Q4_K_XL + DSpark Q8",
+        "badge": "DSpark A/B",
+        "label": "[24-32 GB] Q4_K_XL + DSpark Q8 (262K, A/B)",
         "tier": "32gb",
+        "min_vram_gib": 22,
         "target": "target_q4_k_xl",
         "drafter": "dspark_q8",
+        "drafter_label": "DSpark Q8 + ngram-mod",
         "spec_type": "ngram-mod,draft-dspark",
         "draft_n_max": 5,
         "context": 262144,
@@ -184,14 +255,59 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 1024,
         "max_seqs": 1,
         "variant": "UD-Q4_K_XL + DSpark Q8",
-        "note": "RTX 5090 A/B comparison with mainline DSpark drafter + ngram-mod.",
+        "note": "Mainline DSpark Markov drafter + ngram-mod for A/B speed comparisons against DFlash2 on 24-32 GB GPUs.",
+    },
+    # ---- 24 GB (RTX 4090 / RTX 3090 / RX 7900 XTX) ----
+    "iq4xs-dflash2-24g": {
+        "title": "UD-IQ4_XS + DFlash2 Q8",
+        "badge": "24 GB Sweet Spot",
+        "label": "[24 GB] IQ4_XS + DFlash2 Q8 (262K, 24 GB Default)",
+        "tier": "24gb",
+        "min_vram_gib": 20,
+        "target": "target_iq4_xs",
+        "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 262144,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 4096,
+        "ubatch_size": 1024,
+        "max_seqs": 1,
+        "variant": "UD-IQ4_XS + DFlash2 Q8",
+        "note": "Compact 4-bit dynamic quant (15.7 GB) leaving room for full 262K context + DFlash2 Q8 on 24 GB GPUs (RTX 4090/3090, RX 7900 XTX).",
+    },
+    "iq4nl-dflash2-24g": {
+        "title": "IQ4_NL Official + DFlash2 Q8",
+        "badge": "Official imatrix",
+        "label": "[24 GB] IQ4_NL Official + DFlash2 Q8 (192K)",
+        "tier": "24gb",
+        "min_vram_gib": 22,
+        "target": "target_iq4_nl",
+        "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 196608,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 4096,
+        "ubatch_size": 1024,
+        "max_seqs": 1,
+        "variant": "IQ4_NL + DFlash2 Q8",
+        "note": "Official ggml-org imatrix-calibrated 4-bit experts with Q8_0 attention/coda (17.6 GB) for non-Blackwell 24-32 GB GPUs.",
     },
     # ---- RX 6800 XT / 16 GB ----
     "iq3-dflash2": {
+        "title": "UD-IQ3_XXS + DFlash2 Q4",
+        "badge": "16 GB Sweet Spot",
         "label": "[16 GB] IQ3_XXS + DFlash2 Q4 (64K, RX 6800 XT Default)",
         "tier": "16gb",
+        "min_vram_gib": 14,
         "target": "target_iq3_xxs",
         "drafter": "dflash2_q4",
+        "drafter_label": "DFlash2 Q4 + ngram-mod",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 65536,
@@ -201,13 +317,17 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-IQ3_XXS + DFlash2",
-        "note": "RX 6800 XT sweet spot: 11.7 GB target + 0.3 GB DFlash2 Q4 + ngram-mod, up to 64K context in 16 GB.",
+        "note": "16 GB sweet spot (RX 6800 XT, RTX 4080/5080): 11.7 GB 3-bit target + DFlash2 Q4 + ngram-mod, up to 64K context.",
     },
     "iq3-dflash2-q8": {
+        "title": "UD-IQ3_XXS + DFlash2 Q8",
+        "badge": "Q8 Drafter",
         "label": "[16 GB] IQ3_XXS + DFlash2 Q8 (48K)",
         "tier": "16gb",
+        "min_vram_gib": 14,
         "target": "target_iq3_xxs",
         "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 49152,
@@ -217,13 +337,17 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-IQ3_XXS + DFlash2 Q8",
-        "note": "Near-lossless Q8_0 drafter (538 MB) for maximum draft acceptance within 16 GB VRAM.",
+        "note": "Upgrades the drafter to near-lossless Q8_0 (538 MB) for higher draft acceptance inside 16 GB VRAM.",
     },
     "iq3-dspark": {
+        "title": "UD-IQ3_XXS + DSpark Q8",
+        "badge": "DSpark A/B",
         "label": "[16 GB] IQ3_XXS + DSpark Q8 (48K, A/B)",
         "tier": "16gb",
+        "min_vram_gib": 14,
         "target": "target_iq3_xxs",
         "drafter": "dspark_q8",
+        "drafter_label": "DSpark Q8 + ngram-mod",
         "spec_type": "ngram-mod,draft-dspark",
         "draft_n_max": 5,
         "context": 49152,
@@ -233,13 +357,17 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-IQ3_XXS + DSpark",
-        "note": "Mainline DSpark drafter + ngram-mod for A/B comparison against DFlash2 on 16 GB GPUs.",
+        "note": "Mainline DSpark Markov drafter + ngram-mod for A/B comparison against DFlash2 on 16 GB GPUs.",
     },
     "q3xl-ngram": {
+        "title": "UD-Q3_K_XL + ngram-mod",
+        "badge": "Max 3-Bit Quality",
         "label": "[16 GB] Q3_K_XL + ngram-mod (32K, Max 3-Bit)",
         "tier": "16gb",
+        "min_vram_gib": 15,
         "target": "target_q3_k_xl",
         "drafter": None,
+        "drafter_label": "ngram-mod (0 MB VRAM)",
         "spec_type": "ngram-mod",
         "draft_n_max": 16,
         "context": 32768,
@@ -249,13 +377,38 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-Q3_K_XL + ngram",
-        "note": "Highest 3-bit quality in 16 GB (13.6 GB target) with zero extra drafter VRAM via ngram-mod.",
+        "note": "Highest 3-bit precision in 16 GB (13.6 GB target) using zero-VRAM prompt n-gram drafting for fast code edits.",
+    },
+    # ---- 12 GB GPUs (RTX 3080 Ti / 4070 / RX 6700 XT) & 16 GB Long-Context ----
+    "q2xl-dflash2-12g": {
+        "title": "UD-Q2_K_XL + DFlash2 Q4",
+        "badge": "12 GB / 128K",
+        "label": "[12-16 GB] Q2_K_XL + DFlash2 Q4 (64-128K, 12 GB Default)",
+        "tier": "12gb",
+        "min_vram_gib": 11,
+        "target": "target_q2_k_xl",
+        "drafter": "dflash2_q4",
+        "drafter_label": "DFlash2 Q4 + ngram-mod",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 131072,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "UD-Q2_K_XL + DFlash2 Q4",
+        "note": "Best 2-bit XL quality (9.1 GB): default for 12 GB GPUs (~64K on RTX 3080 Ti), or 128K + Vision on 16 GB GPUs.",
     },
     "iq2-128k-dflash2": {
-        "label": "[12–16 GB] IQ2_XXS + DFlash2 Q8 (128K, Long-Ctx / 12 GB)",
+        "title": "UD-IQ2_XXS + DFlash2 Q8",
+        "badge": "Smallest (8.5 GB)",
+        "label": "[12-16 GB] IQ2_XXS + DFlash2 Q8 (128K, Compact)",
         "tier": "12gb",
+        "min_vram_gib": 10,
         "target": "target_iq2_xxs",
         "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 131072,
@@ -265,13 +418,31 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-IQ2_XXS + DFlash2",
-        "note": "Compact 8.5 GB target: 128K + vision on 16 GB GPUs, or ~64K on 12 GB GPUs (e.g. RTX 3080 Ti).",
+        "note": "Ultra-compact 8.5 GB target: maximum context headroom on 12 GB cards or 128K + Vision alongside heavy apps on 16 GB.",
     },
 }
 
 VALID_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 VALID_BACKENDS = ("auto", "cuda", "vulkan", "rocm")
 MIN_SUPPORTED_GPU_MIB = 10_000  # Minimum dedicated VRAM to fit Inkling 2 Mini (iq2-128k-dflash2) in GPU memory
+
+
+def is_blackwell(card: dict | None) -> bool:
+    if not card or not card.get("name"):
+        return False
+    return bool(_BLACKWELL_RE.search(card["name"]))
+
+
+def gpu_vram_tier(mem_total_mib: float | None) -> str:
+    if not mem_total_mib:
+        return "16gb"
+    if mem_total_mib >= 28000:
+        return "32gb"
+    if mem_total_mib >= 22000:
+        return "24gb"
+    if mem_total_mib >= 14500:
+        return "16gb"
+    return "12gb"
 
 
 def is_local_drive(root: str) -> bool:
@@ -306,15 +477,17 @@ def suggest_models_dir(config: Config) -> str:
     return f"{best}:\\InklingStation\\models"
 
 
-def recommended_preset(mem_total_mib: float | None) -> str:
-    """Pick the best default preset based on detected GPU VRAM."""
+def recommended_preset(mem_total_mib: float | None, card: dict | None = None) -> str:
+    """Pick the best default preset based on detected GPU VRAM and architecture."""
     if not mem_total_mib:
         return "iq3-dflash2"
-    if mem_total_mib >= 24000:
-        return "q4xl-dflash2-32g"
+    if mem_total_mib >= 28000:
+        return "nvfp4-dflash2-32g" if is_blackwell(card) else "q4xl-dflash2-32g"
+    if mem_total_mib >= 22000:
+        return "iq4xs-dflash2-24g"
     if mem_total_mib >= 14500:
         return "iq3-dflash2"
-    return "iq2-128k-dflash2"
+    return "q2xl-dflash2-12g"
 
 
 def resolve_backend(requested: str, card: dict | None) -> str:
@@ -396,6 +569,118 @@ def fit_context(
         "kv_v": kv_v,
         "kv_downgraded": False,
     }
+
+
+def tailored_catalog(
+    card: dict | None,
+    backend: str,
+    models_dir: Path | None = None,
+    vision: bool = False,
+    spec_enabled: bool = True,
+) -> list[dict]:
+    """Return every preset annotated and ranked specifically for the detected GPU.
+
+    Groups models into:
+    - 'recommended': the single best default for this GPU (pre-selected before download)
+    - 'tailored':    alternative models matched to this GPU's VRAM tier (or fast low-VRAM co-run options)
+    - 'compact':     smaller-tier models that also fit with large spare VRAM
+    - 'too_large':   presets that exceed this GPU's total VRAM (hidden by default in Setup)
+    """
+    mem_total = float(card.get("mem_total") or 0) if card else 0.0
+    mem_free = card.get("mem_free") if card else None
+    tier = gpu_vram_tier(mem_total if mem_total > 0 else None)
+    default_id = recommended_preset(mem_total if mem_total > 0 else None, card=card)
+    blackwell = is_blackwell(card)
+
+    # Which presets belong directly in the primary GPU-tailored picker for each VRAM tier
+    tier_primary: dict[str, tuple[str, ...]] = {
+        "32gb": (
+            ("nvfp4-dflash2-32g", "q8xl-dflash2-32g", "q4xl-dflash2-32g", "q4xl-dspark-32g", "iq3-dflash2")
+            if blackwell
+            else ("q4xl-dflash2-32g", "q8xl-dflash2-32g", "iq4nl-dflash2-24g", "q4xl-dspark-32g", "iq3-dflash2")
+        ),
+        "24gb": ("iq4xs-dflash2-24g", "iq4nl-dflash2-24g", "q4xl-dflash2-32g", "q4xl-dspark-32g", "iq3-dflash2"),
+        "16gb": ("iq3-dflash2", "iq3-dflash2-q8", "iq3-dspark", "q3xl-ngram", "q2xl-dflash2-12g", "iq2-128k-dflash2"),
+        "12gb": ("q2xl-dflash2-12g", "iq2-128k-dflash2"),
+    }
+    primary_list = tier_primary.get(tier, tier_primary["16gb"])
+    engine_bytes = 660_000_000 if backend == "cuda" else 40_000_000
+
+    items: list[dict] = []
+    for preset_id, preset in PRESETS.items():
+        req_keys = [preset["target"]]
+        if spec_enabled and preset.get("drafter"):
+            req_keys.append(preset["drafter"])
+        if vision:
+            req_keys.append("mmproj_f16")
+
+        total_model_bytes = sum(ARTIFACTS[k]["bytes"] for k in req_keys)
+        missing_bytes = 0
+        installed = False
+        if models_dir is not None:
+            all_ok = True
+            for k in req_keys:
+                p = models_dir / ARTIFACTS[k]["local"]
+                if p.is_file() and p.stat().st_size == ARTIFACTS[k]["bytes"]:
+                    continue
+                all_ok = False
+                missing_bytes += ARTIFACTS[k]["bytes"]
+            installed = all_ok
+        else:
+            missing_bytes = total_model_bytes
+
+        ref_total_mib = mem_total * 0.94 if mem_total > 0 else 15200.0
+        fit_gpu = fit_context(ref_total_mib, preset_id, vision=vision)
+        fit_now = fit_context(float(mem_free), preset_id, vision=vision) if mem_free is not None else fit_gpu
+        fits_gpu = fit_gpu is not None
+        fits_now = fit_now is not None
+        # Hide Blackwell-native NVFP4 from primary list on non-Blackwell GPUs unless user expands all
+        if preset_id == default_id:
+            group = "recommended"
+        elif fits_gpu and preset_id in primary_list:
+            group = "tailored"
+        elif fits_gpu:
+            group = "compact"
+        else:
+            group = "too_large"
+
+        vram_est = fit_gpu["fixed_gib"] if fit_gpu else round(preset_weights_gib(preset_id, vision=vision), 2)
+        items.append({
+            "id": preset_id,
+            "title": preset["title"],
+            "label": preset["label"],
+            "badge": "Default" if preset_id == default_id else preset["badge"],
+            "role_badge": preset["badge"],
+            "tier": preset["tier"],
+            "group": group,
+            "is_default": preset_id == default_id,
+            "fits_gpu": fits_gpu,
+            "fits_now": fits_now,
+            "context_target": preset["context"],
+            "context_fit_gpu": fit_gpu["context"] if fit_gpu else None,
+            "context_fit_now": fit_now["context"] if fit_now else None,
+            "kv_k": fit_gpu["kv_k"] if fit_gpu else preset["kv_k"],
+            "kv_v": fit_gpu["kv_v"] if fit_gpu else preset["kv_v"],
+            "vram_gib": vram_est,
+            "download_gb": round((total_model_bytes + engine_bytes) / 1e9, 1),
+            "model_gb": round(total_model_bytes / 1e9, 1),
+            "missing_gb": round(missing_bytes / 1e9, 1),
+            "installed": installed,
+            "drafter_label": preset["drafter_label"] if spec_enabled else "speculative decoding off",
+            "spec_type": preset["spec_type"] if spec_enabled else "none",
+            "target_repo": ARTIFACTS[preset["target"]]["repo"],
+            "note": preset["note"],
+        })
+
+    group_order = {"recommended": 0, "tailored": 1, "compact": 2, "too_large": 3}
+
+    def sort_key(item: dict) -> tuple:
+        g = group_order[item["group"]]
+        idx = primary_list.index(item["id"]) if item["id"] in primary_list else 99
+        return (g, idx, -item["model_gb"])
+
+    items.sort(key=sort_key)
+    return items
 
 
 @dataclass

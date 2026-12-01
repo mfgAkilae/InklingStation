@@ -129,6 +129,29 @@ select:disabled { opacity: .55; cursor: not-allowed; }
 .setup-foot { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
 .setup-foot .lastline { margin: 0; padding: 0; flex: 1; min-width: 0; }
 .setup-error { color: var(--bad); margin: 0 0 12px; font-size: 14px; max-width: 86ch; }
+.picker-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.picker-head h3 { font: 600 13px var(--display); letter-spacing: .04em; text-transform: uppercase; color: var(--ink-2); }
+.picker-head small { color: var(--ink-3); font-size: 12px; }
+.model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 8px; }
+.mcard { text-align: left; display: flex; flex-direction: column; gap: 6px; padding: 11px 13px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); color: inherit; font: inherit; cursor: pointer; transition: border-color .14s, background .14s; min-width: 0; }
+.mcard:hover { border-color: var(--line-strong); background: var(--panel-2); }
+.mcard[data-active="true"] { border-color: var(--data); background: linear-gradient(180deg, var(--data-soft), var(--bg) 62%); }
+.mcard[data-fit="false"] { opacity: .68; }
+.mcard-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mcard-top b { font: 600 14px var(--display); color: var(--ink); }
+.mchip { font: 600 10.5px var(--display); letter-spacing: .02em; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--ink-2); background: var(--panel); white-space: nowrap; }
+.mchip[data-tone="accent"] { border-color: rgba(92, 200, 214, .55); background: var(--data-soft); color: var(--data); }
+.mchip[data-tone="good"] { border-color: rgba(74, 210, 149, .45); color: var(--good); }
+.mchip[data-tone="warn"] { border-color: rgba(240, 180, 65, .45); color: var(--warn); }
+.mcard-state { margin-left: auto; font: 500 11.5px var(--display); color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mcard-state[data-tone="good"] { color: var(--good); font-weight: 600; }
+.mcard-state[data-tone="warn"] { color: var(--warn); }
+.mcard-desc { color: var(--ink-2); font-size: 12px; line-height: 1.42; }
+.mcard-specs { margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.mcard-specs strong { color: var(--data); font-weight: 600; }
+.more-models { margin-top: 10px; }
+.more-models summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; user-select: none; }
+.more-models summary:hover { color: var(--ink); }
 
 /* ---- GPU ---- */
 .meter { height: 10px; border-radius: 5px; background: var(--panel-2); overflow: hidden; margin: 8px 0 4px; }
@@ -187,7 +210,7 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
 [hidden] { display: none !important; }
 
 @media (max-width: 1080px) { .grid { grid-template-columns: 1fr; } .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .readout .activity { max-width: none; margin-left: 0; text-align: left; } }
-@media (max-width: 760px) { .steps.two { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .steps.two, .model-grid { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .tiles { grid-template-columns: 1fr; } .readout .big { font-size: 50px; } .controls { margin-left: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -296,7 +319,7 @@ const nf1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFr
 const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
-const store = { state: null, samples: [], requests: [], log: [], lastT: 0, logSeq: 0, reqSeq: 0, range: 300, failures: 0, quit: false, heroMode: "", rate: [] };
+const store = { state: null, samples: [], requests: [], log: [], lastT: 0, logSeq: 0, reqSeq: 0, range: 300, failures: 0, quit: false, heroMode: "", rate: [], showAllModels: false };
 
 function duration(seconds) {
   seconds = Math.max(0, Math.round(seconds));
@@ -396,8 +419,30 @@ function render() {
   $("warnText").textContent = s.warning || "";
 
   const select = $("preset");
-  if (!select.options.length) {
-    for (const [key, value] of Object.entries(s.presets)) select.add(new Option(`${value.label}`, key));
+  const catalog = s.catalog || [];
+  const gpuLabelShort = s.gpu ? (s.gpu.short_name || s.gpu.name) : "your GPU";
+  const optSig = `${gpuLabelShort}:${catalog.map((m) => `${m.id}:${m.group}:${m.installed}`).join("|")}`;
+  if (select.dataset.sig !== optSig) {
+    select.dataset.sig = optSig;
+    select.innerHTML = "";
+    if (catalog.length) {
+      const tailored = catalog.filter((m) => m.group === "recommended" || m.group === "tailored");
+      const others = catalog.filter((m) => m.group !== "recommended" && m.group !== "tailored");
+      const addGroup = (title, items) => {
+        if (!items.length) return;
+        const grp = document.createElement("optgroup");
+        grp.label = title;
+        for (const m of items) {
+          const suffix = m.is_default ? " (Default)" : m.installed ? " (Installed)" : !m.fits_gpu ? " (Exceeds VRAM)" : "";
+          grp.appendChild(new Option(`${m.title}${suffix}`, m.id));
+        }
+        select.appendChild(grp);
+      };
+      addGroup(`Tailored for ${gpuLabelShort}`, tailored);
+      addGroup("Other VRAM tiers", others);
+    } else {
+      for (const [key, value] of Object.entries(s.presets)) select.add(new Option(`${value.label}`, key));
+    }
   }
   const running = ["starting", "ready", "stopping", "preflight"].includes(s.state);
   const setupRunning = s.setup && s.setup.state === "running";
@@ -489,29 +534,68 @@ function renderLadder(s) {
   $("lastline").textContent = last;
 }
 
+function renderModelCards(items, activeId) {
+  return `<div class="model-grid">` + items.map((m) => {
+    const active = m.id === activeId;
+    const ctxText = m.context_fit_gpu ? `Fits ${Math.round(m.context_fit_gpu / 1024)}K` : "Exceeds VRAM";
+    const stateText = m.installed ? "Installed" : ctxText;
+    const stateTone = m.installed ? "good" : (m.fits_gpu ? "" : "warn");
+    const defaultChip = m.is_default ? `<span class="mchip" data-tone="accent">Default</span>` : "";
+    const roleChip = m.role_badge ? `<span class="mchip">${esc(m.role_badge)}</span>` : "";
+    const pickText = active ? `<strong>Selected</strong>` : `Click to choose`;
+    return `<button type="button" class="mcard" data-pick-model="${esc(m.id)}" data-active="${active}" data-fit="${m.fits_gpu}" aria-pressed="${active}">
+      <div class="mcard-top"><b>${esc(m.title)}</b>${defaultChip}${roleChip}<span class="mcard-state" data-tone="${stateTone}">${esc(stateText)}</span></div>
+      <div class="mcard-desc">${esc(m.note)}</div>
+      <div class="mcard-specs"><span>${nf1.format(m.model_gb)} GB · ~${nf1.format(m.vram_gib)} GiB VRAM · ${esc(m.drafter_label)}</span>${pickText}</div>
+    </button>`;
+  }).join("") + `</div>`;
+}
+
 function renderNotice(s) {
   const error = s.error;
   let html = "";
   const checks = (s.preflight || []).map((c) => `<li class="${c.ok ? "ok" : "no"}">${icon(c.ok ? "check" : "x")}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`).join("");
   const setup = s.setup || {};
-  if (setup.state === "checking") html = `<h2>Checking the installation</h2><p>Inkling Station checks your GPU, llama.cpp ${esc(s.station.llama_cpp_tag)} and the selected Inkling 2 Mini preset.</p>`;
+  const catalog = s.catalog || [];
+  const tailored = catalog.filter((m) => m.group === "recommended" || m.group === "tailored");
+  const extra = catalog.filter((m) => m.group !== "recommended" && m.group !== "tailored");
+  const chosen = catalog.find((m) => m.id === s.preset) || null;
+  const gpuShort = s.gpu ? (s.gpu.short_name || s.gpu.name) : "your GPU";
+  const gpuVram = s.gpu && s.gpu.mem_total ? `${nf1.format(s.gpu.mem_total / 1024)} GiB` : "";
+  const pickerHtml = tailored.length ? `
+    <div class="picker-head">
+      <h3>Choose a model for ${esc(gpuShort)}${gpuVram ? ` (${gpuVram} · ${esc(s.station.backend)})` : ""}</h3>
+      <small>Nothing is downloaded until you click Download &amp; set up.</small>
+    </div>
+    ${renderModelCards(tailored, s.preset)}
+    ${extra.length ? `<details class="more-models" id="moreModels"${store.showAllModels ? " open" : ""}>
+      <summary>Show ${extra.length} more presets for other VRAM tiers</summary>
+      ${renderModelCards(extra, s.preset)}
+    </details>` : ""}` : "";
+
+  if (setup.state === "checking") html = `<h2>Checking the installation</h2><p>Inkling Station checks your GPU, llama.cpp ${esc(s.station.llama_cpp_tag)} and the matching Inkling 2 Mini models.</p>`;
   else if (setup.state === "needed") {
     const blocked = (setup.checks || []).some((c) => c.blocking && !c.ok);
     const needs = (setup.checks || []).map((c) => { const kind = !c.ok ? "no" : c.warn ? "warn" : "ok";
       return `<li class="${kind}">${icon({ ok: "check", warn: "warn", no: "x" }[kind])}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`; }).join("");
     const presetInfo = s.presets[s.preset] || {};
     const runtimeDesc = setup.backend_label || `llama.cpp ${s.station.llama_cpp_tag} (${s.station.backend})`;
+    const dlGb = setup.download_gb || (chosen ? chosen.download_gb : presetInfo.download_gb) || 12;
+    const ctaTitle = chosen ? chosen.title : (presetInfo.title || s.preset);
+    const ctaLabel = chosen && chosen.installed
+      ? `Finish setup (${ctaTitle})`
+      : `Download & set up ${ctaTitle} (~${nf1.format(dlGb)} GB)`;
     html = `<h2>Set up Inkling Station</h2>
-      <p>Downloads native <b>${esc(runtimeDesc)}</b> and the mainline GGUF files for <b>${esc(presetInfo.label || s.preset)}</b>. Runs directly on Windows or Linux — no WSL needed.</p>
-      <ul class="facts"><li><b>Download:</b> about ${nf1.format(setup.download_gb || presetInfo.download_gb || 12)} GB (resumable if interrupted)</li>
-        <li><b>Disk space:</b> at least ${setup.min_free_gb || 18} GB free recommended</li>
-        <li><b>Target layout:</b> automatically pulls <code>Mainline_Support/*.gguf_file</code> and pairs it with the verified drafter</li></ul>
+      <p>Select the Inkling 2 Mini model tailored for <b>${esc(gpuShort)}</b> below, or keep the recommended default. Installs native <b>${esc(runtimeDesc)}</b> — no WSL or Python needed.</p>
+      ${pickerHtml}
+      <ul class="facts"><li><b>Selected download:</b> about ${nf1.format(dlGb)} GB total (resumable if interrupted)</li>
+        <li><b>Disk space:</b> at least ${setup.min_free_gb || 18} GB free recommended</li></ul>
       <ul>${needs}</ul>
       <div class="field"><label for="setupLocation">Folder for the model files</label>
         <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location || "")}">
         <small>A fast local SSD gives the shortest load times (typically 10–25 seconds).</small></div>
       <p class="setup-error" id="setupStartError" role="alert" style="margin:12px 0 0" hidden></p>
-      <div class="actions"><button class="btn primary" data-act="setup"${blocked ? " disabled" : ""}>Set up</button>
+      <div class="actions"><button class="btn primary" data-act="setup"${blocked ? " disabled" : ""}>${esc(ctaLabel)}</button>
         <button class="btn" data-act="setup-check">Check again</button></div>`;
   } else if (s.state === "preflight") html = `<h2>Checking requirements</h2><p>Binary, models, API port and free GPU VRAM.</p>`;
   else if (s.state === "stopping") html = `<h2>Stopping the model</h2><p>llama-server shuts down and frees the VRAM.</p>`;
@@ -527,8 +611,9 @@ function renderNotice(s) {
     html = `<h2>${esc(error.title)}</h2><p>${esc(error.detail)}</p>` + (error.raw ? `<pre>${esc(error.raw)}</pre>` : "")
       + `<p>The full output is in the server log below.</p><div class="actions"><button class="btn primary" data-act="start">Restart</button></div>`;
   } else {
-    html = `<h2>The model is stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Choose a preset above and start. Loading takes about 15–25 seconds on an SSD.</p>
-      <div class="actions"><button class="btn primary" data-act="start">Start</button></div>`;
+    html = `<h2>The model is stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Choose a model tailored for <b>${esc(gpuShort)}</b> and start. Loading takes about 15–25 seconds on an SSD.</p>
+      ${pickerHtml}
+      <div class="actions"><button class="btn primary" data-act="start">Start ${esc(chosen ? chosen.title : s.preset)}</button></div>`;
   }
   const notice = $("notice");
   if (notice.dataset.html !== html) { notice.innerHTML = html; notice.dataset.html = html; }
@@ -859,10 +944,23 @@ async function startSetup() {
   poll();
 }
 $("hero").addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target.id === "setupLocation") startSetup(); });
+$("hero").addEventListener("toggle", (event) => {
+  if (event.target && event.target.id === "moreModels") store.showAllModels = !!event.target.open;
+}, true);
 $("hero").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-pick-model]");
+  if (card) {
+    const field = $("setupLocation");
+    act("/api/setup/check", { preset: card.dataset.pickModel, location: field ? field.value : "" });
+    return;
+  }
   const button = event.target.closest("[data-act]");
   if (button && button.dataset.act === "setup") { startSetup(); return; }
-  if (button && button.dataset.act === "setup-check") { act("/api/setup/check", { preset: $("preset").value }); return; }
+  if (button && button.dataset.act === "setup-check") {
+    const field = $("setupLocation");
+    act("/api/setup/check", { preset: $("preset").value, location: field ? field.value : "", reprobe: true });
+    return;
+  }
   if (button && button.dataset.act === "setup-cancel") {
     if (confirm("Cancel setup? Completed downloads and partial files are kept.")) act("/api/setup/cancel");
     return;

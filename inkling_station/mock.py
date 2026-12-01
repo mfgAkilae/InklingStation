@@ -46,6 +46,7 @@ class MockEngine:
         self._accepted = 0
         self._per_pos = [0] * 7
         self._stop = threading.Event()
+        self._lock = threading.Lock()
         self._sim_thread: threading.Thread | None = None
 
     def snapshot(self) -> dict:
@@ -115,10 +116,11 @@ class MockEngine:
         self._stop.set()
         self.state = "stopped"
         self.message = "Stopped"
-        if self._httpd:
-            self._httpd.shutdown()
-            self._httpd.server_close()
-            self._httpd = None
+        with self._lock:
+            httpd, self._httpd = self._httpd, None
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
 
     def shutdown(self) -> None:
         self.stop()
@@ -225,8 +227,8 @@ class MockGpuMonitor:
             "discrete": True,
             "supported": True,
             "backend": "cuda" if is_5090 else "vulkan",
-            "recommended_preset": "q4xl-dflash2-32g" if is_5090 else "iq3-dflash2",
-            "free_fit_preset": "q4xl-dflash2-32g" if is_5090 else "iq3-dflash2",
+            "recommended_preset": "nvfp4-dflash2-32g" if is_5090 else "iq3-dflash2",
+            "free_fit_preset": "nvfp4-dflash2-32g" if is_5090 else "iq3-dflash2",
             "fits_now": True,
             "role": "primary",
             "selected": True,

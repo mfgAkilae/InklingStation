@@ -42,6 +42,7 @@ from .config import (
     resolve_backend,
     resource_path,
     save_settings,
+    tailored_catalog,
 )
 from .gpu import GpuMonitor, query_once, select_relevant_gpu
 from .mock import MockEngine, MockGpuMonitor
@@ -206,6 +207,14 @@ class Station:
         preset_key = snap["preset"]
         preset = PRESETS[preset_key]
         resolved_backend = snap.get("backend") or self.setup.backend or resolve_backend(self.config.backend, card)
+        models_dir = Path(self.setup.location) if self.setup.location else self.config.resolved_models_dir()
+        catalog = tailored_catalog(
+            card,
+            resolved_backend,
+            models_dir=None if self.config.mock else models_dir,
+            vision=self.config.vision,
+            spec_enabled=self.config.spec_enabled,
+        )
         return {
             "now": round(time.time(), 3),
             "station": {
@@ -232,8 +241,11 @@ class Station:
                 "kv_v": snap["kv_v"],
             },
             "api": {"base_url": self.config.api_base_url, "model": MODEL_ID, "slug": clients.MODEL_SLUG},
+            "catalog": catalog,
             "presets": {
                 k: {
+                    "title": v["title"],
+                    "badge": v["badge"],
                     "label": v["label"],
                     "tier": v["tier"],
                     "context": v["context"],
@@ -553,6 +565,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": not error, "error": error})
         elif url.path == "/api/setup/check":
             preset = payload.get("preset") or sup.preset
+            reprobe = bool(payload.get("reprobe"))
+            if "location" in payload and str(payload.get("location") or "").strip():
+                loc = str(payload["location"]).strip()
+                station.setup.location = loc
+                station.config.models_dir = loc
             if preset in PRESETS:
                 sup.preset = preset
                 sup.context = PRESETS[preset]["context"]
@@ -561,9 +578,13 @@ class _Handler(BaseHTTPRequestHandler):
                 station.config.preset = preset
                 station.config.preset_explicit = True
             if station.setup.state in ("needed", "failed", "done", "off"):
-                station.setup.state = "checking"
-                threading.Thread(target=station.setup.check, args=(preset,), name="setup-check", daemon=True).start()
-            self._json(200, {"ok": True})
+                if not reprobe and station.gpu.selection is not None:
+                    # Fast synchronous re-check (~2 ms) so clicking model cards before download feels instant
+                    station.setup.check(preset, gpu_selection=station.gpu.selection)
+                else:
+                    station.setup.state = "checking"
+                    threading.Thread(target=station.setup.check, args=(preset,), name="setup-check", daemon=True).start()
+            self._json(200, {"ok": True, "preset": station.setup.preset, "setup_state": station.setup.state})
         elif url.path == "/api/setup/cancel":
             threading.Thread(target=station.setup.cancel, name="setup-cancel", daemon=True).start()
             self._json(200, {"ok": True})
@@ -690,16 +711,31 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.list_presets:
-            print(f"Inkling Station {__version__} · llama.cpp {LLAMA_CPP_TAG}\n")
-            for name, p in PRESETS.items():
-                t_gb = ARTIFACTS[p["target"]]["bytes"] / 1e9
-                d_gb = ARTIFACTS[p["drafter"]]["bytes"] / 1e9 if p.get("drafter") else 0.0
-                fit16 = fit_context(15200, name, vision=config.vision)
-                fit32 = fit_context(30200, name, vision=config.vision)
-                s16 = f"{fit16['context'] // 1024}K" if fit16 else "-"
-                s32 = f"{fit32['context'] // 1024}K" if fit32 else "-"
-                print(f"- {name:18s} | Target {t_gb:5.2f} GB + Draft {d_gb:4.2f} GB | 16GB: {s16:4s} | 32GB: {s32:4s} | {p['spec_type']}")
-                print(f"    {p['note']}")
+            sel, backend, _ = _detect_selection_and_defaults(config)
+            card = sel["card"]
+            catalog = tailored_catalog(
+                card,
+                backend,
+                models_dir=config.resolved_models_dir(),
+                vision=config.vision,
+                spec_enabled=config.spec_enabled,
+            )
+            print(f"Inkling Station {__version__} · llama.cpp {LLAMA_CPP_TAG}")
+            print(f"GPU: {sel['reason']}\n")
+            for item in catalog:
+                tag = {
+                    "recommended": "DEFAULT ",
+                    "tailored": "TAILORED",
+                    "compact": "COMPACT ",
+                    "too_large": "OVER-VRM",
+                }[item["group"]]
+                ctx_s = f"{item['context_fit_gpu'] // 1024}K" if item["context_fit_gpu"] else "-"
+                inst = " [installed]" if item["installed"] else ""
+                print(
+                    f"[{tag}] {item['id']:19s} | {item['model_gb']:5.2f} GB | GPU ctx: {ctx_s:4s} | "
+                    f"{item['drafter_label']}{inst}"
+                )
+                print(f"           {item['title']} ({item['role_badge']}) -- {item['note']}")
             return 0
 
         if args.setup:
@@ -718,6 +754,13 @@ def main(argv: list[str] | None = None) -> int:
             sel, backend, preset = _detect_selection_and_defaults(config)
             card = sel["card"]
             install = provision.check_installation(config, preset, backend=backend)
+            catalog = tailored_catalog(
+                card,
+                backend,
+                models_dir=config.resolved_models_dir(),
+                vision=config.vision,
+                spec_enabled=config.spec_enabled,
+            )
             fit_cur = fit_context(card["mem_free"], preset, vision=config.vision) if card and card.get("mem_free") is not None else None
             fit_16g = fit_context(15200, preset, vision=config.vision)
             fit_32g = fit_context(30200, preset, vision=config.vision)
@@ -734,6 +777,19 @@ def main(argv: list[str] | None = None) -> int:
                 },
                 "gpu_selected": card,
                 "gpus": sel["all_gpus"],
+                "models_for_gpu": [
+                    {
+                        "id": m["id"],
+                        "title": m["title"],
+                        "group": m["group"],
+                        "is_default": m["is_default"],
+                        "model_gb": m["model_gb"],
+                        "context_fit_gpu": m["context_fit_gpu"],
+                        "installed": m["installed"],
+                    }
+                    for m in catalog
+                    if m["group"] in ("recommended", "tailored")
+                ],
                 "install": install,
                 "fit_current_gpu": fit_cur,
                 "fit_16gb_ref": fit_16g,

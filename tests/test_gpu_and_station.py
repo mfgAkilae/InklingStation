@@ -175,6 +175,8 @@ class StationMockIntegrationTests(unittest.TestCase):
             self.assertIsNotNone(state["gpu"])
             self.assertIn("6800 XT", state["gpu"]["name"])
             self.assertIn("setup", state)
+            self.assertIn("catalog", state)
+            self.assertGreaterEqual(len(state["catalog"]), 8)
             self.assertEqual(len(state["totals"]["accept_per_pos"]), 7)
 
             # Test /api/bye beacon
@@ -260,6 +262,62 @@ class StationMockIntegrationTests(unittest.TestCase):
             self.assertGreater(snap["download_gb"], 11.0)
             self.assertTrue(any("llama.cpp" in c["label"] for c in snap["checks"]))
             self.assertTrue(any("Models" in c["label"] and not c["ok"] for c in snap["checks"]))
+
+    def test_pre_download_model_selection_updates_setup_without_downloading(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            api_port = _free_port()
+            station_port = _free_port()
+            cfg = Config(
+                preset="iq3-dflash2",
+                preset_explicit=True,
+                api_port=api_port,
+                station_port=station_port,
+                models_dir=td,
+                llama_server_bin=str(Path(td) / "missing-server"),
+                open_window=False,
+                register_clients=False,
+            )
+            station = Station(cfg)
+            station.gpu.selection = {
+                "card": {"index": 0, "name": "AMD Radeon RX 6800 XT", "vendor": "amd", "mem_total": 16384.0, "mem_free": 15200.0},
+                "all_gpus": [],
+                "auto": True,
+                "backend": "vulkan",
+                "recommended_preset": "iq3-dflash2",
+                "reason": "Auto-selected RX 6800 XT",
+            }
+            station.gpu.latest = {**station.gpu.selection["card"], "t": time.time()}
+            station.setup.check("iq3-dflash2", gpu_selection=station.gpu.selection)
+            station.httpd = station.make_server()
+            threading.Thread(target=station.httpd.serve_forever, daemon=True).start()
+            try:
+                base = f"http://127.0.0.1:{station_port}"
+                # Switch to an alternative GPU-tailored model (q3xl-ngram) BEFORE downloading
+                req = urllib.request.Request(
+                    base + "/api/setup/check",
+                    data=json.dumps({"preset": "q3xl-ngram", "location": td}).encode("utf-8"),
+                    headers={"X-Station-Token": station.token, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["preset"], "q3xl-ngram")
+                self.assertEqual(res["setup_state"], "needed")
+                # Nothing was downloaded yet (folder stays empty)
+                self.assertEqual(list(Path(td).iterdir()), [])
+                # /api/state exposes tailored catalog for RX 6800 XT and reflects the new selection
+                with urllib.request.urlopen(base + "/api/state?since=0&log=0&req=0", timeout=5) as resp:
+                    state = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(state["preset"], "q3xl-ngram")
+                self.assertEqual(state["setup"]["preset"], "q3xl-ngram")
+                self.assertGreater(state["setup"]["download_gb"], 13.0)
+                tailored_ids = [m["id"] for m in state["catalog"] if m["group"] in ("recommended", "tailored")]
+                self.assertIn("iq3-dflash2", tailored_ids)
+                self.assertIn("q3xl-ngram", tailored_ids)
+                self.assertNotIn("nvfp4-dflash2-32g", tailored_ids)
+            finally:
+                station.shutdown()
 
 
 if __name__ == "__main__":
