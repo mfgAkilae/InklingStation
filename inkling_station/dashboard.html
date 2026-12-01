@@ -129,29 +129,75 @@ select:disabled { opacity: .55; cursor: not-allowed; }
 .setup-foot { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
 .setup-foot .lastline { margin: 0; padding: 0; flex: 1; min-width: 0; }
 .setup-error { color: var(--bad); margin: 0 0 12px; font-size: 14px; max-width: 86ch; }
-.picker-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
-.picker-head h3 { font: 600 13px var(--display); letter-spacing: .04em; text-transform: uppercase; color: var(--ink-2); }
-.picker-head small { color: var(--ink-3); font-size: 12px; }
-.model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 8px; }
-.mcard { text-align: left; display: flex; flex-direction: column; gap: 6px; padding: 11px 13px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); color: inherit; font: inherit; cursor: pointer; transition: border-color .14s, background .14s; min-width: 0; }
+.hero.setup-wide { grid-column: 1 / -1; }
+.setup-intro { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.setup-intro p { margin-top: 6px; max-width: 74ch; }
+.gpu-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.gpill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink-2); font: 500 12.5px var(--display); cursor: pointer; transition: border-color .14s, background .14s, color .14s; }
+.gpill:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
+.gpill[data-active="true"] { border-color: var(--data); background: var(--data-soft); color: var(--ink); font-weight: 600; }
+.gpill:disabled { opacity: .6; cursor: default; }
+.gpill .gdot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+.gpill[data-active="true"] .gdot { background: var(--data); }
+.gpill[data-busy="true"] .gdot { background: var(--warn); }
+.gpill small { font: 400 11.5px var(--body); color: var(--ink-3); }
+.picker-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.picker-head h3 { font: 600 13.5px var(--display); letter-spacing: .04em; text-transform: uppercase; color: var(--ink); }
+.picker-head small { color: var(--ink-3); font-size: 12.5px; }
+.model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; margin-top: 11px; }
+.mcard { text-align: left; display: flex; flex-direction: column; gap: 10px; padding: 15px 16px; border-radius: 12px; background: var(--bg); border: 1px solid var(--line); color: inherit; font: inherit; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s, transform .12s; min-width: 0; }
 .mcard:hover { border-color: var(--line-strong); background: var(--panel-2); }
-.mcard[data-active="true"] { border-color: var(--data); background: linear-gradient(180deg, var(--data-soft), var(--bg) 62%); }
+.mcard[data-active="true"] { border-color: var(--data); background: linear-gradient(180deg, var(--data-soft), var(--bg) 42%); box-shadow: 0 0 0 1px rgba(92, 200, 214, .28) inset; }
 .mcard[data-fit="false"] { opacity: .68; }
-.mcard-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.mcard-top b { font: 600 14px var(--display); color: var(--ink); }
-.mchip { font: 600 10.5px var(--display); letter-spacing: .02em; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--ink-2); background: var(--panel); white-space: nowrap; }
-.mchip[data-tone="accent"] { border-color: rgba(92, 200, 214, .55); background: var(--data-soft); color: var(--data); }
-.mchip[data-tone="good"] { border-color: rgba(74, 210, 149, .45); color: var(--good); }
-.mchip[data-tone="warn"] { border-color: rgba(240, 180, 65, .45); color: var(--warn); }
-.mcard-state { margin-left: auto; font: 500 11.5px var(--display); color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.mcard-state[data-tone="good"] { color: var(--good); font-weight: 600; }
+.mcard-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.qbadge { font: 700 11px var(--mono); letter-spacing: .03em; padding: 2px 8px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line-strong); color: var(--ink); white-space: nowrap; }
+.qbadge[data-q="nvfp4"] { background: rgba(92, 200, 214, .2); border-color: var(--data); color: var(--data); }
+.mcard-top b { font: 600 15.5px var(--display); letter-spacing: .01em; color: var(--ink); }
+.mchip { font: 600 10.5px var(--display); letter-spacing: .02em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--ink-2); background: var(--panel); white-space: nowrap; }
+.mchip[data-tone="accent"] { border-color: rgba(92, 200, 214, .6); background: var(--data-soft); color: var(--data); }
+.mchip[data-tone="good"] { border-color: rgba(74, 210, 149, .5); background: rgba(74, 210, 149, .1); color: var(--good); }
+.mchip[data-tone="warn"] { border-color: rgba(240, 180, 65, .5); color: var(--warn); }
+.mcard-state { margin-left: auto; font: 600 11.5px var(--display); color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mcard-state[data-tone="good"] { color: var(--good); }
 .mcard-state[data-tone="warn"] { color: var(--warn); }
-.mcard-desc { color: var(--ink-2); font-size: 12px; line-height: 1.42; }
-.mcard-specs { margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.mcard-specs strong { color: var(--data); font-weight: 600; }
-.more-models { margin-top: 10px; }
-.more-models summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; user-select: none; }
+.mcard-tagline { color: var(--ink); font-size: 13px; line-height: 1.45; font-weight: 500; }
+.mcard-why { color: var(--ink-2); font-size: 12.5px; line-height: 1.52; }
+.mcard-ratings { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 9px 11px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
+.mrate { display: grid; gap: 3px; min-width: 0; }
+.mrate-h { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-3); font-family: var(--display); }
+.pips { display: inline-flex; gap: 3px; }
+.pips i { width: 10px; height: 5px; border-radius: 2px; background: var(--panel-2); border: 1px solid var(--line); }
+.pips i.on { background: var(--data); border-color: var(--data); }
+.mrate span { font-size: 11.5px; color: var(--ink-2); line-height: 1.35; }
+.vbudget { display: grid; gap: 5px; }
+.vbudget-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.vbudget-head b { color: var(--ink-2); font-weight: 600; }
+.vbar { height: 7px; border-radius: 999px; background: var(--panel-2); overflow: hidden; display: flex; border: 1px solid var(--line); }
+.vbar .vw { height: 100%; background: var(--data); }
+.vbar .vk { height: 100%; background: rgba(92, 200, 214, .42); }
+.vbar[data-fit="false"] .vw { background: var(--warn); }
+.mcard-notes { display: grid; gap: 4px; font-size: 12px; color: var(--ink-2); line-height: 1.44; }
+.mcard-notes b { color: var(--ink); font-weight: 600; }
+.mcard-foot { margin-top: auto; padding-top: 9px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.mcard-foot .dl-meta { display: flex; flex-direction: column; gap: 2px; }
+.mcard-foot .dl-meta b { color: var(--ink); font-weight: 600; }
+.mcard-foot .dl-meta .good { color: var(--good); font-weight: 600; }
+.mcard-cta { padding: 4px 11px; border-radius: 999px; font: 600 12px var(--display); border: 1px solid var(--line-strong); color: var(--ink-2); background: var(--panel); white-space: nowrap; }
+.mcard[data-active="true"] .mcard-cta { border-color: var(--data); background: var(--data); color: #082026; }
+.more-models { margin-top: 12px; }
+.more-models summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; user-select: none; padding: 4px 0; }
 .more-models summary:hover { color: var(--ink); }
+.setup-confirm { margin-top: 16px; padding: 15px 16px; border-radius: 11px; background: var(--bg); border: 1px solid var(--line); display: grid; grid-template-columns: 1.15fr 1fr; gap: 18px; align-items: start; }
+.setup-confirm h4 { font: 600 13px var(--display); letter-spacing: .04em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 8px; }
+.file-plan { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
+.file-plan li { display: grid; grid-template-columns: 16px 1fr auto; gap: 8px; align-items: center; }
+.file-plan li svg { width: 14px; height: 14px; }
+.file-plan li[data-ok="true"] svg { color: var(--good); }
+.file-plan li[data-ok="false"] svg { color: var(--data); }
+.file-plan code { font: 11.5px var(--mono); color: var(--ink); word-break: break-all; }
+.file-plan small { display: block; color: var(--ink-3); font-size: 11.5px; }
+.models-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.models-panel-head p { color: var(--ink-2); font-size: 13px; margin-top: 4px; }
 
 /* ---- GPU ---- */
 .meter { height: 10px; border-radius: 5px; background: var(--panel-2); overflow: hidden; margin: 8px 0 4px; }
@@ -210,7 +256,8 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
 [hidden] { display: none !important; }
 
 @media (max-width: 1080px) { .grid { grid-template-columns: 1fr; } .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .readout .activity { max-width: none; margin-left: 0; text-align: left; } }
-@media (max-width: 760px) { .steps.two, .model-grid { grid-template-columns: 1fr; } }
+@media (max-width: 960px) { .setup-confirm, .model-grid { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .steps.two, .mcard-ratings { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .tiles { grid-template-columns: 1fr; } .readout .big { font-size: 50px; } .controls { margin-left: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -279,6 +326,8 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
       <div class="tile" id="tileDraft"><h2>Tokens per draft round</h2><span class="num">–</span><p></p></div>
       <div class="tile" id="tilePrefill"><h2>Prompt prefill</h2><span class="num">–</span><p></p></div>
     </div>
+
+    <section class="panel span2" id="modelsPanel" aria-label="Models tailored for your GPU" hidden></section>
 
     <section class="panel" aria-label="Recent requests">
       <h2>Recent requests</h2>
@@ -455,6 +504,7 @@ function render() {
   primary.disabled = s.state === "stopping" || s.state === "preflight" || inSetup(s);
 
   renderHero(s);
+  renderModelsPanel(s);
   renderGpu(s);
   renderTiles(s);
   renderRequests(s);
@@ -466,6 +516,7 @@ function renderHero(s) {
   const hero = $("hero");
   const mode = inSetup(s) ? (["running", "failed"].includes(s.setup.state) ? "setup" : "notice")
     : s.state === "ready" ? "speed" : s.state === "starting" ? "ladder" : "notice";
+  hero.classList.toggle("setup-wide", !!(s.setup && s.setup.state === "needed"));
   if (mode !== store.heroMode) {
     store.heroMode = mode;
     if (mode === "speed") {
@@ -534,21 +585,121 @@ function renderLadder(s) {
   $("lastline").textContent = last;
 }
 
-function renderModelCards(items, activeId) {
-  return `<div class="model-grid">` + items.map((m) => {
-    const active = m.id === activeId;
-    const ctxText = m.context_fit_gpu ? `Fits ${Math.round(m.context_fit_gpu / 1024)}K` : "Exceeds VRAM";
-    const stateText = m.installed ? "Installed" : ctxText;
-    const stateTone = m.installed ? "good" : (m.fits_gpu ? "" : "warn");
-    const defaultChip = m.is_default ? `<span class="mchip" data-tone="accent">Default</span>` : "";
-    const roleChip = m.role_badge ? `<span class="mchip">${esc(m.role_badge)}</span>` : "";
-    const pickText = active ? `<strong>Selected</strong>` : `Click to choose`;
-    return `<button type="button" class="mcard" data-pick-model="${esc(m.id)}" data-active="${active}" data-fit="${m.fits_gpu}" aria-pressed="${active}">
-      <div class="mcard-top"><b>${esc(m.title)}</b>${defaultChip}${roleChip}<span class="mcard-state" data-tone="${stateTone}">${esc(stateText)}</span></div>
-      <div class="mcard-desc">${esc(m.note)}</div>
-      <div class="mcard-specs"><span>${nf1.format(m.model_gb)} GB · ~${nf1.format(m.vram_gib)} GiB VRAM · ${esc(m.drafter_label)}</span>${pickText}</div>
+function renderPips(score) {
+  let out = `<span class="pips" aria-label="${score} of 5">`;
+  for (let i = 1; i <= 5; i++) out += `<i class="${i <= score ? "on" : ""}"></i>`;
+  return out + `</span>`;
+}
+
+function renderGpuPills(s) {
+  const gpus = (s.gpus || []).filter((g) => g.discrete || g.selected);
+  if (gpus.length < 2) return "";
+  const busyUi = ["preflight", "starting", "ready", "stopping"].includes(s.state) || (s.setup && s.setup.state === "running");
+  const activeName = s.gpu ? s.gpu.name : "";
+  return `<div class="gpu-pills" role="group" aria-label="Target GPU">` + gpus.map((g) => {
+    const active = g.name === activeName;
+    const total = g.mem_total ? `${nf1.format(g.mem_total / 1024)} GiB` : "";
+    const free = g.mem_free != null ? `${nf1.format(g.mem_free / 1024)} GiB free` : "";
+    const busyGpu = g.supported && !g.fits_now;
+    return `<button type="button" class="gpill" data-pick-gpu="${esc(g.name)}" data-active="${active}" data-busy="${busyGpu}"${busyUi ? " disabled" : ""}>
+      <span class="gdot"></span><span>${esc(g.short_name || g.name)}</span>
+      <small>${esc([total, g.backend, free].filter(Boolean).join(" · "))}</small>
     </button>`;
   }).join("") + `</div>`;
+}
+
+function renderModelCards(items, activeId, gpuShort) {
+  return `<div class="model-grid">` + items.map((m) => {
+    const active = m.id === activeId;
+    const ctxText = m.context_fit_gpu ? `Fits ${Math.round(m.context_fit_gpu / 1024)}K ctx` : "Exceeds GPU VRAM";
+    const stateText = m.installed ? "Installed" : ctxText;
+    const stateTone = m.installed ? "good" : (m.fits_gpu ? "" : "warn");
+    const qKey = String(m.quant_badge || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const defaultChip = m.is_default ? `<span class="mchip" data-tone="accent">Recommended Default</span>` : "";
+    const roleChip = m.role_badge && !m.is_default ? `<span class="mchip">${esc(m.role_badge)}</span>` : "";
+    const wPct = Math.min(100, m.vram_weights_pct || 0);
+    const kPct = Math.min(Math.max(0, 100 - wPct), m.vram_kv_pct || 0);
+    const ctxK = m.context_fit_gpu ? `${Math.round(m.context_fit_gpu / 1024)}K` : `${Math.round((m.context_target || 0) / 1024)}K`;
+    const vramSummary = m.fits_gpu
+      ? `<b>${nf1.format(m.vram_gib)} GiB</b> model + <b>${nf1.format(m.kv_gib)} GiB</b> KV (${ctxK}) = ${nf1.format(m.total_vram_gib)} / ${nf1.format(m.gpu_total_gib)} GiB`
+      : `Needs ~<b>${nf1.format(m.vram_gib)} GiB</b> weights alone (GPU has ${nf1.format(m.gpu_total_gib)} GiB)`;
+    const headroomText = m.fits_gpu ? `${nf1.format(m.headroom_gib)} GiB spare` : "Too large for this GPU";
+    let dlLine = "";
+    if (m.installed) {
+      dlLine = `<span class="good">Ready on disk (${nf1.format(m.model_gb)} GB)</span>`;
+    } else if (m.reused_gb > 0) {
+      dlLine = `<b>${nf1.format(m.missing_gb)} GB to download</b> · reuses ${nf1.format(m.reused_gb)} GB on disk`;
+    } else {
+      dlLine = `<b>${nf1.format(m.model_gb)} GB model download</b> · ${esc(m.target_repo)}`;
+    }
+    const ctaText = active ? "Selected" : (m.installed ? "Switch to model" : "Choose model");
+    return `<button type="button" class="mcard" data-pick-model="${esc(m.id)}" data-active="${active}" data-fit="${m.fits_gpu}" aria-pressed="${active}">
+      <div class="mcard-top">
+        <span class="qbadge" data-q="${esc(qKey)}">${esc(m.quant_badge || m.id)}</span>
+        <b>${esc(m.title)}</b>
+        ${defaultChip}${roleChip}
+        <span class="mcard-state" data-tone="${stateTone}">${esc(stateText)}</span>
+      </div>
+      <div class="mcard-tagline">${esc(m.tagline || m.note)}</div>
+      <div class="mcard-why">${esc(m.why_choose || "")}</div>
+      <div class="mcard-ratings">
+        <div class="mrate"><div class="mrate-h"><span>Quality</span>${renderPips(m.quality_score || 3)}</div><span>${esc(m.quality_label || "")}</span></div>
+        <div class="mrate"><div class="mrate-h"><span>Speed</span>${renderPips(m.speed_score || 3)}</div><span>${esc(m.speed_label || "")}</span></div>
+      </div>
+      <div class="vbudget">
+        <div class="vbudget-head"><span>VRAM on ${esc(gpuShort)}: ${vramSummary}</span><span>${esc(headroomText)}</span></div>
+        <div class="vbar" data-fit="${m.fits_gpu}"><i class="vw" style="width:${wPct}%"></i><i class="vk" style="width:${kPct}%"></i></div>
+      </div>
+      <div class="mcard-notes">
+        <div><b>Best for:</b> ${esc(m.best_for || "")}</div>
+        <div><b>Trade-off:</b> ${esc(m.tradeoff || "")}</div>
+      </div>
+      <div class="mcard-foot">
+        <div class="dl-meta">${dlLine}<span>${esc(m.drafter_label)} · ${esc(m.kv_k)}/${esc(m.kv_v)} KV</span></div>
+        <span class="mcard-cta">${esc(ctaText)}</span>
+      </div>
+    </button>`;
+  }).join("") + `</div>`;
+}
+
+function renderPickerBlock(s, modeLabel) {
+  const catalog = s.catalog || [];
+  const tailored = catalog.filter((m) => m.group === "recommended" || m.group === "tailored");
+  const extra = catalog.filter((m) => m.group !== "recommended" && m.group !== "tailored");
+  if (!tailored.length) return "";
+  const gpuShort = s.gpu ? (s.gpu.short_name || s.gpu.name) : "your GPU";
+  const gpuVram = s.gpu && s.gpu.mem_total ? `${nf1.format(s.gpu.mem_total / 1024)} GiB` : "";
+  const hint = modeLabel === "setup"
+    ? "Click any card to compare — nothing is downloaded until you click Download & set up below."
+    : "Click any card to switch. Already-downloaded variants load immediately; new ones open setup confirmation first.";
+  return `
+    ${renderGpuPills(s)}
+    <div class="picker-head">
+      <h3>Models tailored for ${esc(gpuShort)}${gpuVram ? ` (${gpuVram} · ${esc(s.station.backend)})` : ""}</h3>
+      <small>${hint}</small>
+    </div>
+    ${renderModelCards(tailored, s.preset, gpuShort)}
+    ${extra.length ? `<details class="more-models" data-more-models="1"${store.showAllModels ? " open" : ""}>
+      <summary>Show ${extra.length} more presets for other VRAM tiers (${extra.map((x) => esc(x.quant_badge || x.id)).join(", ")})</summary>
+      ${renderModelCards(extra, s.preset, gpuShort)}
+    </details>` : ""}`;
+}
+
+function renderModelsPanel(s) {
+  const panel = $("modelsPanel");
+  const hide = !!(s.setup && ["checking", "needed", "running", "failed"].includes(s.setup.state)) || !(s.catalog && s.catalog.length);
+  panel.hidden = hide;
+  if (hide) return;
+  const gpuShort = s.gpu ? (s.gpu.short_name || s.gpu.name) : "your GPU";
+  const chosen = (s.catalog || []).find((m) => m.id === s.preset);
+  const html = `<div class="models-panel-head">
+      <div>
+        <h2>Inkling 2 Mini Models for ${esc(gpuShort)}</h2>
+        <p>Active selection: <b>${esc(chosen ? chosen.title : s.preset)}</b>. Compare precision, VRAM footprint, speed and drafter before switching or downloading.</p>
+      </div>
+    </div>
+    ${renderPickerBlock(s, "live")}`;
+  if (panel.dataset.html !== html) { panel.innerHTML = html; panel.dataset.html = html; }
 }
 
 function renderNotice(s) {
@@ -557,46 +708,61 @@ function renderNotice(s) {
   const checks = (s.preflight || []).map((c) => `<li class="${c.ok ? "ok" : "no"}">${icon(c.ok ? "check" : "x")}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`).join("");
   const setup = s.setup || {};
   const catalog = s.catalog || [];
-  const tailored = catalog.filter((m) => m.group === "recommended" || m.group === "tailored");
-  const extra = catalog.filter((m) => m.group !== "recommended" && m.group !== "tailored");
   const chosen = catalog.find((m) => m.id === s.preset) || null;
   const gpuShort = s.gpu ? (s.gpu.short_name || s.gpu.name) : "your GPU";
-  const gpuVram = s.gpu && s.gpu.mem_total ? `${nf1.format(s.gpu.mem_total / 1024)} GiB` : "";
-  const pickerHtml = tailored.length ? `
-    <div class="picker-head">
-      <h3>Choose a model for ${esc(gpuShort)}${gpuVram ? ` (${gpuVram} · ${esc(s.station.backend)})` : ""}</h3>
-      <small>Nothing is downloaded until you click Download &amp; set up.</small>
-    </div>
-    ${renderModelCards(tailored, s.preset)}
-    ${extra.length ? `<details class="more-models" id="moreModels"${store.showAllModels ? " open" : ""}>
-      <summary>Show ${extra.length} more presets for other VRAM tiers</summary>
-      ${renderModelCards(extra, s.preset)}
-    </details>` : ""}` : "";
 
-  if (setup.state === "checking") html = `<h2>Checking the installation</h2><p>Inkling Station checks your GPU, llama.cpp ${esc(s.station.llama_cpp_tag)} and the matching Inkling 2 Mini models.</p>`;
+  if (setup.state === "checking") html = `<h2>Checking the installation</h2><p>Inkling Station discovers all GPUs, checks llama.cpp ${esc(s.station.llama_cpp_tag)} and prepares models tailored for your hardware.</p>`;
   else if (setup.state === "needed") {
     const blocked = (setup.checks || []).some((c) => c.blocking && !c.ok);
     const needs = (setup.checks || []).map((c) => { const kind = !c.ok ? "no" : c.warn ? "warn" : "ok";
       return `<li class="${kind}">${icon({ ok: "check", warn: "warn", no: "x" }[kind])}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`; }).join("");
     const presetInfo = s.presets[s.preset] || {};
     const runtimeDesc = setup.backend_label || `llama.cpp ${s.station.llama_cpp_tag} (${s.station.backend})`;
-    const dlGb = setup.download_gb || (chosen ? chosen.download_gb : presetInfo.download_gb) || 12;
+    const runtimeCheck = (setup.checks || []).find((c) => c.label && c.label.startsWith("llama.cpp"));
+    const runtimeOk = !!(runtimeCheck && runtimeCheck.ok);
+    const runtimeGb = runtimeOk ? 0 : (s.station.backend === "cuda" ? 0.66 : 0.04);
+    const missingTotalGb = chosen ? (chosen.missing_gb + runtimeGb) : (setup.download_gb || presetInfo.download_gb || 12);
     const ctaTitle = chosen ? chosen.title : (presetInfo.title || s.preset);
-    const ctaLabel = chosen && chosen.installed
+    const ctaLabel = missingTotalGb <= 0.05
       ? `Finish setup (${ctaTitle})`
-      : `Download & set up ${ctaTitle} (~${nf1.format(dlGb)} GB)`;
-    html = `<h2>Set up Inkling Station</h2>
-      <p>Select the Inkling 2 Mini model tailored for <b>${esc(gpuShort)}</b> below, or keep the recommended default. Installs native <b>${esc(runtimeDesc)}</b> — no WSL or Python needed.</p>
-      ${pickerHtml}
-      <ul class="facts"><li><b>Selected download:</b> about ${nf1.format(dlGb)} GB total (resumable if interrupted)</li>
-        <li><b>Disk space:</b> at least ${setup.min_free_gb || 18} GB free recommended</li></ul>
-      <ul>${needs}</ul>
-      <div class="field"><label for="setupLocation">Folder for the model files</label>
-        <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location || "")}">
-        <small>A fast local SSD gives the shortest load times (typically 10–25 seconds).</small></div>
-      <p class="setup-error" id="setupStartError" role="alert" style="margin:12px 0 0" hidden></p>
-      <div class="actions"><button class="btn primary" data-act="setup"${blocked ? " disabled" : ""}>${esc(ctaLabel)}</button>
-        <button class="btn" data-act="setup-check">Check again</button></div>`;
+      : `Download & set up ${ctaTitle} (~${nf1.format(missingTotalGb)} GB)`;
+    const fileItems = (chosen && chosen.files ? chosen.files : []).map((f) => `
+      <li data-ok="${f.present}">
+        ${icon(f.present ? "check" : "dot")}
+        <div><code>${esc(f.name)}</code><small>${f.present ? "Already on disk — will be reused" : `Download from ${esc(f.repo)}`}</small></div>
+        <span>${nf1.format(f.gb)} GB</span>
+      </li>`).join("") + `
+      <li data-ok="${runtimeOk}">
+        ${icon(runtimeOk ? "check" : "dot")}
+        <div><code>${esc(runtimeDesc)}</code><small>${runtimeOk ? "Already installed" : "Native runtime binary (no WSL or CUDA toolkit needed)"}</small></div>
+        <span>${runtimeOk ? "Ready" : `~${nf1.format(runtimeGb)} GB`}</span>
+      </li>`;
+    html = `<div class="setup-intro">
+        <div>
+          <h2>Set up Inkling Station</h2>
+          <p>Choose which <b>Inkling 2 Mini</b> model to install for <b>${esc(gpuShort)}</b> — keep the recommended default or pick a tailored alternative below. <b>Nothing is downloaded until you confirm.</b></p>
+        </div>
+      </div>
+      ${renderPickerBlock(s, "setup")}
+      <div class="setup-confirm">
+        <div>
+          <h4>Selected download plan · ${esc(ctaTitle)}</h4>
+          <ul class="file-plan">${fileItems}</ul>
+          <ul style="margin-top:12px">${needs}</ul>
+        </div>
+        <div>
+          <h4>Destination &amp; launch</h4>
+          <div class="field" style="margin-top:0;max-width:none"><label for="setupLocation">Folder for the model files</label>
+            <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location || "")}">
+            <small>A fast local SSD gives the shortest load times (typically 10–25 seconds). Existing files in this folder are detected and reused automatically.</small></div>
+          <p class="setup-error" id="setupStartError" role="alert" style="margin:12px 0 0" hidden></p>
+          <div class="actions">
+            <button class="btn primary" data-act="setup"${blocked ? " disabled" : ""}>${esc(ctaLabel)}</button>
+            <button class="btn" data-act="setup-check">Check again</button>
+          </div>
+          <p class="hint" style="margin-top:8px">Resumable downloads with exact byte-size verification. Zero bytes are downloaded before clicking the button.</p>
+        </div>
+      </div>`;
   } else if (s.state === "preflight") html = `<h2>Checking requirements</h2><p>Binary, models, API port and free GPU VRAM.</p>`;
   else if (s.state === "stopping") html = `<h2>Stopping the model</h2><p>llama-server shuts down and frees the VRAM.</p>`;
   else if (s.state === "blocked" && error) {
@@ -611,8 +777,7 @@ function renderNotice(s) {
     html = `<h2>${esc(error.title)}</h2><p>${esc(error.detail)}</p>` + (error.raw ? `<pre>${esc(error.raw)}</pre>` : "")
       + `<p>The full output is in the server log below.</p><div class="actions"><button class="btn primary" data-act="start">Restart</button></div>`;
   } else {
-    html = `<h2>The model is stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Choose a model tailored for <b>${esc(gpuShort)}</b> and start. Loading takes about 15–25 seconds on an SSD.</p>
-      ${pickerHtml}
+    html = `<h2>The model is stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Selected model: <b>${esc(chosen ? chosen.title : s.preset)}</b>. You can start it now or pick another model in the catalog below.</p>
       <div class="actions"><button class="btn primary" data-act="start">Start ${esc(chosen ? chosen.title : s.preset)}</button></div>`;
   }
   const notice = $("notice");
@@ -943,17 +1108,34 @@ async function startSetup() {
   else if (message) { $("banner").textContent = message; $("banner").style.display = "block"; }
   poll();
 }
-$("hero").addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target.id === "setupLocation") startSetup(); });
-$("hero").addEventListener("toggle", (event) => {
-  if (event.target && event.target.id === "moreModels") store.showAllModels = !!event.target.open;
-}, true);
-$("hero").addEventListener("click", (event) => {
-  const card = event.target.closest("[data-pick-model]");
-  if (card) {
-    const field = $("setupLocation");
-    act("/api/setup/check", { preset: card.dataset.pickModel, location: field ? field.value : "" });
-    return;
+async function pickModel(presetId) {
+  const s = store.state;
+  if (!s || !presetId) return;
+  const target = (s.catalog || []).find((m) => m.id === presetId);
+  if (["starting", "ready"].includes(s.state)) {
+    const name = target ? target.title : presetId;
+    if (!confirm(`Stop the running model and switch to ${name}?`)) return;
+    await act("/api/stop");
+    await new Promise((r) => setTimeout(r, 400));
   }
+  const field = $("setupLocation");
+  await act("/api/setup/check", { preset: presetId, location: field ? field.value : "" });
+}
+$("hero").addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target.id === "setupLocation") startSetup(); });
+document.addEventListener("toggle", (event) => {
+  if (event.target && event.target.dataset && event.target.dataset.moreModels) store.showAllModels = !!event.target.open;
+}, true);
+$("modelsPanel").addEventListener("click", (event) => {
+  const gpuBtn = event.target.closest("[data-pick-gpu]");
+  if (gpuBtn && !gpuBtn.disabled) { act("/api/gpu/select", { gpu_match: gpuBtn.dataset.pickGpu }); return; }
+  const card = event.target.closest("[data-pick-model]");
+  if (card) { pickModel(card.dataset.pickModel); return; }
+});
+$("hero").addEventListener("click", (event) => {
+  const gpuBtn = event.target.closest("[data-pick-gpu]");
+  if (gpuBtn && !gpuBtn.disabled) { act("/api/gpu/select", { gpu_match: gpuBtn.dataset.pickGpu }); return; }
+  const card = event.target.closest("[data-pick-model]");
+  if (card) { pickModel(card.dataset.pickModel); return; }
   const button = event.target.closest("[data-act]");
   if (button && button.dataset.act === "setup") { startSetup(); return; }
   if (button && button.dataset.act === "setup-check") {

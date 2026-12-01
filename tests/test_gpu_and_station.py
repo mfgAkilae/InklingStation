@@ -60,12 +60,16 @@ class GpuParserTests(unittest.TestCase):
         }
         assert rtx5090_busy is not None
 
-        # Primary 5090 is occupied (3.1 GiB free), secondary RX 6800 XT is free -> selects RX 6800 XT (vulkan / iq3-dflash2)
+        # Primary 5090 is temporarily busy (3.0 GiB free), secondary RX 6800 XT is free ->
+        # keeps RTX 5090 as primary so its 32 GB / NVFP4 catalog stays visible, and exposes RX 6800 XT as alternate_free_gpu
         sel = gpu.select_relevant_gpu([igpu, rtx5090_busy, rx6800xt_free], match="", requested_backend="auto")
-        self.assertEqual(sel["card"]["name"], "AMD Radeon RX 6800 XT")
-        self.assertEqual(sel["backend"], "vulkan")
-        self.assertEqual(sel["recommended_preset"], "iq3-dflash2")
-        self.assertIn("only has 3.0 GiB free", sel["reason"])
+        self.assertEqual(sel["card"]["name"], "NVIDIA GeForce RTX 5090")
+        self.assertEqual(sel["backend"], "cuda")
+        self.assertEqual(sel["recommended_preset"], "nvfp4-dflash2-32g")
+        self.assertIsNotNone(sel["alternate_free_gpu"])
+        self.assertEqual(sel["alternate_free_gpu"]["name"], "AMD Radeon RX 6800 XT")
+        self.assertIn("3.0 GiB free", sel["reason"])
+        self.assertIn("Radeon RX 6800 XT", sel["reason"])
 
         # Mixed small NVIDIA (4 GB) + RX 6800 XT (16 GB) -> selects RX 6800 XT (skips too-small 4 GB card)
         gtx1050 = gpu.parse_nvidia_line("0, NVIDIA GeForce GTX 1050 Ti, 0, 200, 4096, 3896, 15.0, 75.0, 34, 0")
@@ -79,6 +83,7 @@ class GpuParserTests(unittest.TestCase):
         sel_busy = gpu.select_relevant_gpu([igpu, rtx5090_busy, rx6800xt_busy], match="", requested_backend="auto")
         self.assertEqual(sel_busy["card"]["name"], "NVIDIA GeForce RTX 5090")
         self.assertEqual(sel_busy["backend"], "cuda")
+        self.assertIsNone(sel_busy["alternate_free_gpu"])
 
     def test_parse_windows_64bit_vram_and_counters(self) -> None:
         payload = {

@@ -204,12 +204,13 @@ class Station:
             samples = [s for s in self.samples if s["t"] > since]
         card = self.gpu.latest
         sel = self.gpu.selection or self.setup.gpu_selection
+        catalog_card = card or (sel.get("card") if sel else None)
         preset_key = snap["preset"]
         preset = PRESETS[preset_key]
-        resolved_backend = snap.get("backend") or self.setup.backend or resolve_backend(self.config.backend, card)
+        resolved_backend = snap.get("backend") or self.setup.backend or resolve_backend(self.config.backend, catalog_card)
         models_dir = Path(self.setup.location) if self.setup.location else self.config.resolved_models_dir()
         catalog = tailored_catalog(
-            card,
+            catalog_card,
             resolved_backend,
             models_dir=None if self.config.mock else models_dir,
             vision=self.config.vision,
@@ -266,13 +267,14 @@ class Station:
             "live": self.tracker.latest if ready else None,
             "totals": self.tracker.totals() if ready else None,
             "metrics_error": self.metrics_error if ready else None,
-            "gpu": card if card and time.time() - card.get("t", 0) < 8 else None,
+            "gpu": card if card and time.time() - card.get("t", 0) < 8 else (catalog_card if catalog_card else None),
             "gpus": list(self.gpu.all_gpus),
             "gpu_selection": {
                 "auto": sel["auto"] if sel else not bool(self.config.gpu_match),
                 "gpu_match": self.config.gpu_match,
                 "backend": resolved_backend,
                 "recommended_preset": sel["recommended_preset"] if sel else preset_key,
+                "alternate_free_gpu": sel.get("alternate_free_gpu") if sel else None,
                 "reason": sel["reason"] if sel else "",
             },
             "gpu_error": self.gpu.error,
@@ -349,6 +351,10 @@ class Station:
 
     def _boot(self) -> None:
         try:
+            # 0. Update installed Windows executable/shortcuts immediately when launching a newer release exe
+            if not self.config.mock:
+                self.setup.install_app_only()
+
             # 1. Discover ALL GPUs at startup and pick the relevant one
             sel = self.gpu.discover_now(timeout=8.0)
             self.apply_gpu_selection(sel, recheck=False)
@@ -632,12 +638,19 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def _running_instance(port: int) -> bool:
+def _running_instance_version(port: int) -> str | None:
     try:
         status, body = http_get(f"http://127.0.0.1:{port}/api/ping", timeout=1.5)
-        return status == 200 and json.loads(body).get("app") == "inkling-station"
+        data = json.loads(body)
+        if status == 200 and data.get("app") == "inkling-station":
+            return str(data.get("version") or "unknown")
     except (OSError, urllib.error.URLError, ValueError):
-        return False
+        pass
+    return None
+
+
+def _running_instance(port: int) -> bool:
+    return _running_instance_version(port) is not None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -825,7 +838,15 @@ def main(argv: list[str] | None = None) -> int:
         if config.open_window and not can_show_window():
             config.open_window = False
 
-        if _running_instance(config.station_port):
+        running_ver = _running_instance_version(config.station_port)
+        if running_ver is not None:
+            if running_ver != __version__:
+                _message_box(
+                    f"Inkling Station {running_ver} is already running on port {config.station_port}.\n\n"
+                    f"Click Quit in the running window first, then launch Inkling Station {__version__}.",
+                    icon=0x30,
+                )
+                return 0
             if config.open_window:
                 launch_window(f"http://127.0.0.1:{config.station_port}/")
             return 0

@@ -177,15 +177,16 @@ FIT_STEP = 8192
 PRESETS: dict[str, dict] = {
     # ---- RTX 5090 / 32 GB ----
     "nvfp4-dflash2-32g": {
-        "title": "NVFP4 Official + DFlash2 Q8",
-        "badge": "Blackwell Native",
+        "title": "NVFP4 Official · Native Blackwell",
+        "quant_badge": "NVFP4",
+        "badge": "RTX 5090 Best",
         "label": "[32 GB] NVFP4 Official + DFlash2 Q8 (262K, RTX 5090 Default)",
         "tier": "32gb",
         "min_vram_gib": 24,
         "blackwell_preferred": True,
         "target": "target_nvfp4",
         "drafter": "dflash2_q8",
-        "drafter_label": "DFlash2 Q8 + ngram-mod",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 262144,
@@ -195,17 +196,31 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 1024,
         "max_seqs": 1,
         "variant": "NVFP4 + DFlash2 Q8",
+        "quality_score": 5,
+        "quality_label": "Near-Lossless (KLD 0.0029 · 97.6% BF16 match)",
+        "speed_score": 5,
+        "speed_label": "Fastest · 4-bit FP4 experts + DFlash2 Q8",
+        "tagline": "Original checkpoint precision with native Blackwell FP4 experts and Q8_0 attention — virtually identical to BF16 at 4-bit memory speed.",
+        "why_choose": (
+            "Thinking Machines natively trained and released Inkling 2 Mini with NVFP4 routed experts in layers 0–19. "
+            "This official ggml-org GGUF preserves those exact NVFP4 experts with zero re-quantization loss while keeping "
+            "all attention, coda, and routing layers at Q8_0/F32 — achieving even lower KL divergence than Q8_0 (0.0029 vs 0.0030) "
+            "while leaving ~9 GiB spare VRAM for full 262K context."
+        ),
+        "best_for": "Everyday high-speed agentic coding on RTX 5090 (Blackwell SM120) with full 262K context and maximum accuracy per byte.",
+        "tradeoff": "Native FP4 hardware acceleration targets RTX 50-series Blackwell GPUs; non-Blackwell cards can use UD-Q4_K_XL or IQ4_NL instead.",
         "note": "Official ggml-org checkpoint preserving original NVFP4 experts + Q8_0 attention (KLD 0.0029 vs BF16). Best RTX 5090 default.",
     },
     "q8xl-dflash2-32g": {
-        "title": "UD-Q8_K_XL + DFlash2 BF16",
-        "badge": "Max Quality",
+        "title": "UD-Q8_K_XL · Reference 8-Bit",
+        "quant_badge": "Q8_K_XL",
+        "badge": "Max Precision",
         "label": "[32 GB] Q8_K_XL + DFlash2 BF16 (262K, Max Quality)",
         "tier": "32gb",
         "min_vram_gib": 28,
         "target": "target_q8_k_xl",
         "drafter": "dflash2_bf16",
-        "drafter_label": "DFlash2 BF16 + ngram-mod",
+        "drafter_label": "DFlash2 BF16 + ngram-mod (7 draft tokens)",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 262144,
@@ -215,17 +230,30 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 1024,
         "max_seqs": 1,
         "variant": "UD-Q8_K_XL + DFlash2 BF16",
+        "quality_score": 5,
+        "quality_label": "Reference 8-Bit + Unquantized BF16 Drafter",
+        "speed_score": 3,
+        "speed_label": "Fast · 8-bit bandwidth + BF16 drafter",
+        "tagline": "Full 8-bit dynamic weights paired with the unquantized BF16 DFlash2 reference drafter for maximum numerical fidelity.",
+        "why_choose": (
+            "Quantizes all expert and attention matrices to high-precision 8-bit (22.9 GB) and pairs them with the "
+            "exact unquantized BF16 DFlash2 block-diffusion drafter (1.0 GB) so speculative draft acceptance stays at its theoretical ceiling. "
+            "Works identically on any 32 GB GPU without relying on FP4 kernels."
+        ),
+        "best_for": "Hard architecture refactors, tricky debugging, or comparing 4-bit outputs against an 8-bit reference on 32 GB GPUs.",
+        "tradeoff": "Uses ~28.5 GiB total VRAM at 262K (~3 GiB headroom) and reads ~30% more weight bytes per token than NVFP4 / Q4_K_XL.",
         "note": "Near-lossless 8-bit dynamic weights (22.9 GB) paired with the unquantized BF16 reference drafter for 32 GB GPUs.",
     },
     "q4xl-dflash2-32g": {
-        "title": "UD-Q4_K_XL + DFlash2 Q8",
-        "badge": "Balanced 4-Bit",
+        "title": "UD-Q4_K_XL · Unsloth Dynamic 4-Bit",
+        "quant_badge": "Q4_K_XL",
+        "badge": "Universal 4-Bit",
         "label": "[24-32 GB] Q4_K_XL + DFlash2 Q8 (262K)",
         "tier": "32gb",
         "min_vram_gib": 22,
         "target": "target_q4_k_xl",
         "drafter": "dflash2_q8",
-        "drafter_label": "DFlash2 Q8 + ngram-mod",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 262144,
@@ -235,17 +263,30 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 1024,
         "max_seqs": 1,
         "variant": "UD-Q4_K_XL + DFlash2 Q8",
+        "quality_score": 4,
+        "quality_label": "High 4-Bit Dynamic (Unsloth selective precision)",
+        "speed_score": 5,
+        "speed_label": "Very Fast · Mature K-quant + DFlash2 Q8",
+        "tagline": "Unsloth Dynamic 4-bit XL (selective 6/8-bit sensitive layers) + DFlash2 Q8 — proven fast across all 24–32 GB GPUs.",
+        "why_choose": (
+            "Uses Unsloth's selective Dynamic 2.0 quantization (Mainline_Support layout), keeping sensitive attention, "
+            "router, and embedding layers at higher precision while compressing routed MoE experts to fast K-quant 4-bit. "
+            "Paired with DFlash2 Q8 + zero-VRAM ngram-mod for rapid code edits."
+        ),
+        "best_for": "Universal high-speed coding on 32 GB non-Blackwell GPUs, or as a rock-solid K-quant alternative to NVFP4 on RTX 5090.",
+        "tradeoff": "Re-quantized into K-quant rather than native NVFP4; slightly higher KL divergence than official NVFP4.",
         "note": "Unsloth Dynamic 4-bit XL (17.6 GB) + DFlash2 Q8 + ngram-mod. Great universal 4-bit choice for 24-32 GB NVIDIA & AMD GPUs.",
     },
     "q4xl-dspark-32g": {
-        "title": "UD-Q4_K_XL + DSpark Q8",
-        "badge": "DSpark A/B",
+        "title": "UD-Q4_K_XL · DSpark Drafter",
+        "quant_badge": "DSpark",
+        "badge": "Drafter A/B",
         "label": "[24-32 GB] Q4_K_XL + DSpark Q8 (262K, A/B)",
         "tier": "32gb",
         "min_vram_gib": 22,
         "target": "target_q4_k_xl",
         "drafter": "dspark_q8",
-        "drafter_label": "DSpark Q8 + ngram-mod",
+        "drafter_label": "DSpark Q8 + ngram-mod (5 draft tokens)",
         "spec_type": "ngram-mod,draft-dspark",
         "draft_n_max": 5,
         "context": 262144,
@@ -255,18 +296,30 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 1024,
         "max_seqs": 1,
         "variant": "UD-Q4_K_XL + DSpark Q8",
+        "quality_score": 4,
+        "quality_label": "High 4-Bit Dynamic (identical target to Q4_K_XL)",
+        "speed_score": 4,
+        "speed_label": "Fast · Lightweight Markov drafter",
+        "tagline": "Same UD-Q4_K_XL weights paired with the mainline DSpark Markov drafter instead of DFlash2 for A/B speed testing.",
+        "why_choose": (
+            "DSpark uses a tiny single-step Markov prediction head (504 MB) instead of DFlash2's 5-layer block-diffusion network. "
+            "It has lower draft latency per step and stacks with ngram-mod — useful for benchmarking which drafter wins on your exact prompts."
+        ),
+        "best_for": "A/B benchmarking DSpark vs DFlash2 (reuses UD-Q4_K_XL if already downloaded — only downloads the 0.5 GB DSpark file).",
+        "tradeoff": "Typically accepts fewer tokens per round than DFlash2 on fresh code generation (up to 5 vs 7 draft tokens).",
         "note": "Mainline DSpark Markov drafter + ngram-mod for A/B speed comparisons against DFlash2 on 24-32 GB GPUs.",
     },
     # ---- 24 GB (RTX 4090 / RTX 3090 / RX 7900 XTX) ----
     "iq4xs-dflash2-24g": {
-        "title": "UD-IQ4_XS + DFlash2 Q8",
+        "title": "UD-IQ4_XS · 24 GB Full Context",
+        "quant_badge": "IQ4_XS",
         "badge": "24 GB Sweet Spot",
         "label": "[24 GB] IQ4_XS + DFlash2 Q8 (262K, 24 GB Default)",
         "tier": "24gb",
         "min_vram_gib": 20,
         "target": "target_iq4_xs",
         "drafter": "dflash2_q8",
-        "drafter_label": "DFlash2 Q8 + ngram-mod",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 262144,
@@ -276,17 +329,29 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 1024,
         "max_seqs": 1,
         "variant": "UD-IQ4_XS + DFlash2 Q8",
+        "quality_score": 4,
+        "quality_label": "Strong 4-Bit Dynamic (compact experts)",
+        "speed_score": 5,
+        "speed_label": "Very Fast · Smallest 4-bit footprint + DFlash2 Q8",
+        "tagline": "Compact 15.7 GB 4-bit target engineered so 24 GB GPUs (RTX 4090/3090, RX 7900 XTX) keep full 262K context + DFlash2 Q8.",
+        "why_choose": (
+            "Saves nearly 2 GB compared to Q4_K_XL while keeping full 4-bit quality on MoE experts and higher precision on attention. "
+            "Combined with q8_0/q4_0 KV cache, the entire 262K context fits cleanly inside 24 GB without Windows GPU paging."
+        ),
+        "best_for": "24 GB cards (RTX 4090, RTX 3090, RX 7900 XTX) that want 4-bit coding accuracy AND maximum 262K repository context.",
+        "tradeoff": "Slightly more compressed than Q4_K_XL / IQ4_NL in exchange for ~2 GiB extra context headroom.",
         "note": "Compact 4-bit dynamic quant (15.7 GB) leaving room for full 262K context + DFlash2 Q8 on 24 GB GPUs (RTX 4090/3090, RX 7900 XTX).",
     },
     "iq4nl-dflash2-24g": {
-        "title": "IQ4_NL Official + DFlash2 Q8",
+        "title": "IQ4_NL Official · imatrix 4-Bit",
+        "quant_badge": "IQ4_NL",
         "badge": "Official imatrix",
         "label": "[24 GB] IQ4_NL Official + DFlash2 Q8 (192K)",
         "tier": "24gb",
         "min_vram_gib": 22,
         "target": "target_iq4_nl",
         "drafter": "dflash2_q8",
-        "drafter_label": "DFlash2 Q8 + ngram-mod",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 196608,
@@ -296,18 +361,30 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 1024,
         "max_seqs": 1,
         "variant": "IQ4_NL + DFlash2 Q8",
+        "quality_score": 4,
+        "quality_label": "High Official imatrix (KLD 0.0095 · 95.5% match)",
+        "speed_score": 4,
+        "speed_label": "Very Fast · Non-linear 4-bit + DFlash2 Q8",
+        "tagline": "Official ggml-org imatrix-calibrated 4-bit experts with Q8_0 attention/coda — great for non-Blackwell 24–32 GB GPUs.",
+        "why_choose": (
+            "Published directly by ggml-org using bartowski v6 imatrix calibration rendered through Inkling's native chat template. "
+            "Keeps all non-expert matrices at Q8_0 and loop controllers at F32 for clean long-context reasoning."
+        ),
+        "best_for": "RTX 4090, RTX 3090, and AMD RX 7900 XTX users who prefer official ggml-org imatrix weights over Unsloth quants.",
+        "tradeoff": "At 17.6 GB on a 24 GB GPU, context caps around ~192K (still fits full 262K on 32 GB).",
         "note": "Official ggml-org imatrix-calibrated 4-bit experts with Q8_0 attention/coda (17.6 GB) for non-Blackwell 24-32 GB GPUs.",
     },
     # ---- RX 6800 XT / 16 GB ----
     "iq3-dflash2": {
-        "title": "UD-IQ3_XXS + DFlash2 Q4",
-        "badge": "16 GB Sweet Spot",
+        "title": "UD-IQ3_XXS · 16 GB Speed Sweet Spot",
+        "quant_badge": "IQ3_XXS",
+        "badge": "16 GB Best / Co-Run",
         "label": "[16 GB] IQ3_XXS + DFlash2 Q4 (64K, RX 6800 XT Default)",
         "tier": "16gb",
         "min_vram_gib": 14,
         "target": "target_iq3_xxs",
         "drafter": "dflash2_q4",
-        "drafter_label": "DFlash2 Q4 + ngram-mod",
+        "drafter_label": "DFlash2 Q4 + ngram-mod (7 draft tokens)",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 65536,
@@ -317,17 +394,30 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-IQ3_XXS + DFlash2",
+        "quality_score": 3,
+        "quality_label": "Balanced 3-Bit Dynamic (sensitive layers higher)",
+        "speed_score": 5,
+        "speed_label": "Fastest on 16 GB · 3-bit bandwidth + DFlash2 Q4",
+        "tagline": "11.7 GB 3-bit dynamic target + tiny 300 MB DFlash2 Q4 + ngram-mod — fits 64K context cleanly on RX 6800 XT (16 GB).",
+        "why_choose": (
+            "Designed for 16 GB GPUs (AMD RX 6800 XT, RTX 4080/5080) where 4-bit models exceed VRAM. "
+            "Keeps model + drafter + 64K KV cache + Windows desktop headroom completely inside 16 GB so Vulkan/CUDA stays at full speed with zero paging. "
+            "Also works as a fast ~13 GiB low-VRAM co-run option on 32 GB GPUs."
+        ),
+        "best_for": "AMD RX 6800 XT (16 GB) primary daily coding, or running alongside heavy GPU apps on larger cards.",
+        "tradeoff": "3-bit expert compression trades a small amount of nuance compared to NVFP4 / Q4_K_XL in exchange for fitting in 16 GB.",
         "note": "16 GB sweet spot (RX 6800 XT, RTX 4080/5080): 11.7 GB 3-bit target + DFlash2 Q4 + ngram-mod, up to 64K context.",
     },
     "iq3-dflash2-q8": {
-        "title": "UD-IQ3_XXS + DFlash2 Q8",
-        "badge": "Q8 Drafter",
+        "title": "UD-IQ3_XXS · Q8_0 Drafter",
+        "quant_badge": "IQ3 + Q8 Draft",
+        "badge": "Higher Acceptance",
         "label": "[16 GB] IQ3_XXS + DFlash2 Q8 (48K)",
         "tier": "16gb",
         "min_vram_gib": 14,
         "target": "target_iq3_xxs",
         "drafter": "dflash2_q8",
-        "drafter_label": "DFlash2 Q8 + ngram-mod",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 49152,
@@ -337,17 +427,29 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-IQ3_XXS + DFlash2 Q8",
+        "quality_score": 3,
+        "quality_label": "Balanced 3-Bit + Near-Lossless Q8 Drafter",
+        "speed_score": 5,
+        "speed_label": "Very Fast · Higher draft acceptance rate",
+        "tagline": "Pairs UD-IQ3_XXS with the near-lossless Q8_0 DFlash2 drafter (+238 MB) for more accepted tokens per round in 16 GB.",
+        "why_choose": (
+            "If your coding sessions stay under 48K tokens, spending 238 MB of extra VRAM on the Q8_0 DFlash2 drafter "
+            "improves token prediction alignment with the target model, boosting average tokens accepted per round."
+        ),
+        "best_for": "16 GB GPUs focused on peak decode speed for typical 8K–48K coding sessions.",
+        "tradeoff": "48K target context instead of 64K on a 16 GB GPU to preserve safe Windows VRAM headroom.",
         "note": "Upgrades the drafter to near-lossless Q8_0 (538 MB) for higher draft acceptance inside 16 GB VRAM.",
     },
     "iq3-dspark": {
-        "title": "UD-IQ3_XXS + DSpark Q8",
-        "badge": "DSpark A/B",
+        "title": "UD-IQ3_XXS · DSpark Drafter",
+        "quant_badge": "IQ3 + DSpark",
+        "badge": "Drafter A/B",
         "label": "[16 GB] IQ3_XXS + DSpark Q8 (48K, A/B)",
         "tier": "16gb",
         "min_vram_gib": 14,
         "target": "target_iq3_xxs",
         "drafter": "dspark_q8",
-        "drafter_label": "DSpark Q8 + ngram-mod",
+        "drafter_label": "DSpark Q8 + ngram-mod (5 draft tokens)",
         "spec_type": "ngram-mod,draft-dspark",
         "draft_n_max": 5,
         "context": 49152,
@@ -357,17 +459,29 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-IQ3_XXS + DSpark",
+        "quality_score": 3,
+        "quality_label": "Balanced 3-Bit + Markov Drafter",
+        "speed_score": 4,
+        "speed_label": "Fast · Low-overhead Markov drafting",
+        "tagline": "Swaps DFlash2 for the mainline DSpark Markov drafter on 16 GB GPUs for direct A/B speed benchmarking.",
+        "why_choose": (
+            "Some Vulkan drivers run DSpark's simple linear head faster per draft step than DFlash2's 5 attention layers. "
+            "Reuses UD-IQ3_XXS if already downloaded so you can compare both drafters with only a 504 MB download."
+        ),
+        "best_for": "Testing whether DSpark or DFlash2 achieves higher tok/s on your specific AMD Vulkan / ROCm driver.",
+        "tradeoff": "Shorter max draft length (5 vs 7 tokens) and slightly lower acceptance on novel code than DFlash2.",
         "note": "Mainline DSpark Markov drafter + ngram-mod for A/B comparison against DFlash2 on 16 GB GPUs.",
     },
     "q3xl-ngram": {
-        "title": "UD-Q3_K_XL + ngram-mod",
-        "badge": "Max 3-Bit Quality",
+        "title": "UD-Q3_K_XL · Highest 3-Bit Quality",
+        "quant_badge": "Q3_K_XL",
+        "badge": "Max 16 GB Quality",
         "label": "[16 GB] Q3_K_XL + ngram-mod (32K, Max 3-Bit)",
         "tier": "16gb",
         "min_vram_gib": 15,
         "target": "target_q3_k_xl",
         "drafter": None,
-        "drafter_label": "ngram-mod (0 MB VRAM)",
+        "drafter_label": "ngram-mod only (0 MB extra VRAM)",
         "spec_type": "ngram-mod",
         "draft_n_max": 16,
         "context": 32768,
@@ -377,18 +491,30 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-Q3_K_XL + ngram",
+        "quality_score": 4,
+        "quality_label": "Best 3-Bit Precision (13.6 GB XL quant)",
+        "speed_score": 3,
+        "speed_label": "Fast on edits · Zero-VRAM ngram-mod",
+        "tagline": "Devotes the full 16 GB VRAM budget to the highest-precision 3-bit XL weights (13.6 GB), using zero-VRAM ngram-mod.",
+        "why_choose": (
+            "Drops the neural drafter to give +2 GB more weight precision inside 16 GB VRAM, getting noticeably closer to 4-bit code reasoning. "
+            "Still runs prompt n-gram speculative decoding (ngram-mod, up to 16 tokens) at zero VRAM cost, which accelerates file edits and refactors."
+        ),
+        "best_for": "16 GB GPU users who prioritize maximum coding accuracy over peak greenfield decode speed.",
+        "tradeoff": "Smaller context window (32K on 16 GB) and slower on brand-new code than DFlash2 presets.",
         "note": "Highest 3-bit precision in 16 GB (13.6 GB target) using zero-VRAM prompt n-gram drafting for fast code edits.",
     },
     # ---- 12 GB GPUs (RTX 3080 Ti / 4070 / RX 6700 XT) & 16 GB Long-Context ----
     "q2xl-dflash2-12g": {
-        "title": "UD-Q2_K_XL + DFlash2 Q4",
-        "badge": "12 GB / 128K",
+        "title": "UD-Q2_K_XL · 12 GB Default / 16 GB 128K",
+        "quant_badge": "Q2_K_XL",
+        "badge": "12 GB Best / 128K",
         "label": "[12-16 GB] Q2_K_XL + DFlash2 Q4 (64-128K, 12 GB Default)",
         "tier": "12gb",
         "min_vram_gib": 11,
         "target": "target_q2_k_xl",
         "drafter": "dflash2_q4",
-        "drafter_label": "DFlash2 Q4 + ngram-mod",
+        "drafter_label": "DFlash2 Q4 + ngram-mod (7 draft tokens)",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 131072,
@@ -398,17 +524,29 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-Q2_K_XL + DFlash2 Q4",
+        "quality_score": 2,
+        "quality_label": "Best 2-Bit Dynamic XL (attention kept higher)",
+        "speed_score": 5,
+        "speed_label": "Ultra-Fast · 9.1 GB footprint + DFlash2 Q4",
+        "tagline": "Best-in-class 9.1 GB 2-bit XL quant: fits 12 GB GPUs (RTX 3080 Ti) completely in VRAM, or unlocks 128K + Vision on 16 GB.",
+        "why_choose": (
+            "Unsloth's Dynamic XL keeps attention and critical layers well above 2-bit while shrinking MoE experts to 9.1 GB total. "
+            "Lets 12 GB cards run Inkling 2 Mini fully on-GPU with DFlash2 acceleration, and gives 16 GB cards room for 128K context + Vision."
+        ),
+        "best_for": "12 GB GPUs (RTX 3080 Ti, RTX 4070, RX 6700 XT) or 16 GB GPUs needing 128K context and optional --vision.",
+        "tradeoff": "2-bit MoE compression is noticeably weaker than 3-bit / 4-bit on complex multi-file reasoning.",
         "note": "Best 2-bit XL quality (9.1 GB): default for 12 GB GPUs (~64K on RTX 3080 Ti), or 128K + Vision on 16 GB GPUs.",
     },
     "iq2-128k-dflash2": {
-        "title": "UD-IQ2_XXS + DFlash2 Q8",
-        "badge": "Smallest (8.5 GB)",
+        "title": "UD-IQ2_XXS · Ultra-Compact 8.5 GB",
+        "quant_badge": "IQ2_XXS",
+        "badge": "Smallest Footprint",
         "label": "[12-16 GB] IQ2_XXS + DFlash2 Q8 (128K, Compact)",
         "tier": "12gb",
         "min_vram_gib": 10,
         "target": "target_iq2_xxs",
         "drafter": "dflash2_q8",
-        "drafter_label": "DFlash2 Q8 + ngram-mod",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
         "spec_type": "ngram-mod,draft-dflash2",
         "draft_n_max": 7,
         "context": 131072,
@@ -418,6 +556,17 @@ PRESETS: dict[str, dict] = {
         "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-IQ2_XXS + DFlash2",
+        "quality_score": 2,
+        "quality_label": "Ultra-Compact 2-Bit (max VRAM headroom)",
+        "speed_score": 5,
+        "speed_label": "Ultra-Fast · Smallest 8.5 GB target + DFlash2 Q8",
+        "tagline": "Smallest verified Inkling 2 Mini checkpoint (8.5 GB) — maximum context window on 12 GB cards or heavy multitasking on 16 GB.",
+        "why_choose": (
+            "Saves another 650 MB over Q2_K_XL so even a 12 GB GPU with desktop apps open can fit 48K–64K context + Q8 DFlash2 drafter "
+            "without spilling to system RAM."
+        ),
+        "best_for": "Tight 12 GB VRAM budgets or running 128K + Vision alongside browsers/IDEs on 16 GB cards.",
+        "tradeoff": "Most aggressive quantization in the catalog — choose Q2_K_XL or IQ3_XXS whenever VRAM allows.",
         "note": "Ultra-compact 8.5 GB target: maximum context headroom on 12 GB cards or 128K + Vision alongside heavy apps on 16 GB.",
     },
 }
@@ -607,6 +756,7 @@ def tailored_catalog(
     engine_bytes = 660_000_000 if backend == "cuda" else 40_000_000
 
     items: list[dict] = []
+    gpu_total_gib = round(mem_total / 1024.0, 1) if mem_total > 0 else 16.0
     for preset_id, preset in PRESETS.items():
         req_keys = [preset["target"]]
         if spec_enabled and preset.get("drafter"):
@@ -616,25 +766,45 @@ def tailored_catalog(
 
         total_model_bytes = sum(ARTIFACTS[k]["bytes"] for k in req_keys)
         missing_bytes = 0
+        reused_bytes = 0
         installed = False
+        file_rows: list[dict] = []
         if models_dir is not None:
             all_ok = True
             for k in req_keys:
-                p = models_dir / ARTIFACTS[k]["local"]
-                if p.is_file() and p.stat().st_size == ARTIFACTS[k]["bytes"]:
-                    continue
-                all_ok = False
-                missing_bytes += ARTIFACTS[k]["bytes"]
+                art = ARTIFACTS[k]
+                p = models_dir / art["local"]
+                present = p.is_file() and p.stat().st_size == art["bytes"]
+                if present:
+                    reused_bytes += art["bytes"]
+                else:
+                    all_ok = False
+                    missing_bytes += art["bytes"]
+                file_rows.append({
+                    "name": art["local"],
+                    "role": art["role"],
+                    "repo": art["repo"],
+                    "gb": round(art["bytes"] / 1e9, 2),
+                    "present": present,
+                })
             installed = all_ok
         else:
             missing_bytes = total_model_bytes
+            for k in req_keys:
+                art = ARTIFACTS[k]
+                file_rows.append({
+                    "name": art["local"],
+                    "role": art["role"],
+                    "repo": art["repo"],
+                    "gb": round(art["bytes"] / 1e9, 2),
+                    "present": False,
+                })
 
         ref_total_mib = mem_total * 0.94 if mem_total > 0 else 15200.0
         fit_gpu = fit_context(ref_total_mib, preset_id, vision=vision)
         fit_now = fit_context(float(mem_free), preset_id, vision=vision) if mem_free is not None else fit_gpu
         fits_gpu = fit_gpu is not None
         fits_now = fit_now is not None
-        # Hide Blackwell-native NVFP4 from primary list on non-Blackwell GPUs unless user expands all
         if preset_id == default_id:
             group = "recommended"
         elif fits_gpu and preset_id in primary_list:
@@ -644,10 +814,15 @@ def tailored_catalog(
         else:
             group = "too_large"
 
-        vram_est = fit_gpu["fixed_gib"] if fit_gpu else round(preset_weights_gib(preset_id, vision=vision), 2)
+        vram_weights = round(fit_gpu["fixed_gib"] if fit_gpu else preset_weights_gib(preset_id, vision=vision), 1)
+        vram_kv = round(fit_gpu["kv_gib"], 1) if fit_gpu else round(estimate_kv_gib(preset["context"], preset["kv_k"], preset["kv_v"]), 1)
+        vram_total = round(vram_weights + vram_kv, 1)
+        headroom = round(max(0.0, gpu_total_gib - vram_total), 1)
+        denom = max(1.0, gpu_total_gib)
         items.append({
             "id": preset_id,
             "title": preset["title"],
+            "quant_badge": preset["quant_badge"],
             "label": preset["label"],
             "badge": "Default" if preset_id == default_id else preset["badge"],
             "role_badge": preset["badge"],
@@ -661,14 +836,30 @@ def tailored_catalog(
             "context_fit_now": fit_now["context"] if fit_now else None,
             "kv_k": fit_gpu["kv_k"] if fit_gpu else preset["kv_k"],
             "kv_v": fit_gpu["kv_v"] if fit_gpu else preset["kv_v"],
-            "vram_gib": vram_est,
+            "vram_gib": vram_weights,
+            "kv_gib": vram_kv,
+            "total_vram_gib": vram_total,
+            "gpu_total_gib": gpu_total_gib,
+            "headroom_gib": headroom,
+            "vram_weights_pct": round(min(100.0, vram_weights / denom * 100.0), 1),
+            "vram_kv_pct": round(min(100.0, vram_kv / denom * 100.0), 1),
             "download_gb": round((total_model_bytes + engine_bytes) / 1e9, 1),
             "model_gb": round(total_model_bytes / 1e9, 1),
             "missing_gb": round(missing_bytes / 1e9, 1),
+            "reused_gb": round(reused_bytes / 1e9, 1),
+            "files": file_rows,
             "installed": installed,
             "drafter_label": preset["drafter_label"] if spec_enabled else "speculative decoding off",
             "spec_type": preset["spec_type"] if spec_enabled else "none",
             "target_repo": ARTIFACTS[preset["target"]]["repo"],
+            "quality_score": preset["quality_score"],
+            "quality_label": preset["quality_label"],
+            "speed_score": preset["speed_score"],
+            "speed_label": preset["speed_label"],
+            "tagline": preset["tagline"],
+            "why_choose": preset["why_choose"],
+            "best_for": preset["best_for"],
+            "tradeoff": preset["tradeoff"],
             "note": preset["note"],
         })
 

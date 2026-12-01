@@ -462,6 +462,7 @@ def select_relevant_gpu(
             "auto": not bool(match),
             "backend": fallback_backend,
             "recommended_preset": "iq3-dflash2",
+            "alternate_free_gpu": None,
             "reason": f"No GPU detected (filter: '{match}')" if match else "No GPU detected",
         }
 
@@ -488,19 +489,18 @@ def select_relevant_gpu(
             # Prefer highest VRAM tier, then highest free VRAM
             return (r.get("mem_total") or 0.0, r.get("mem_free") or 0.0)
 
-        if capable_free:
-            chosen = max(capable_free, key=rank_key)
-            strongest = max(capable_all, key=rank_key)
-            free_gib = (chosen.get("mem_free") or 0) / 1024.0
+        if capable_all:
+            # Always keep the strongest capable discrete GPU as primary (e.g. RTX 5090 32 GB over RTX 3080 Ti 12 GB),
+            # so a temporarily busy primary card never hides its GPU-tailored models (like NVFP4).
+            # If the primary GPU is busy while another discrete GPU is free, expose that free GPU as an instant 1-click option.
+            chosen = max(capable_all, key=rank_key)
             total_gib = (chosen.get("mem_total") or 0) / 1024.0
-            preset_pick = chosen["free_fit_preset"] or chosen["recommended_preset"]
-            if strongest is not chosen:
-                s_free = (strongest.get("mem_free") or 0) / 1024.0
-                reason = (
-                    f"Auto-selected {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}, "
-                    f"{free_gib:.1f} GiB free -> {preset_pick}) because {strongest['short_name']} only has {s_free:.1f} GiB free"
-                )
-            else:
+            free_gib = (chosen.get("mem_free") or 0) / 1024.0
+            preset_pick = chosen["recommended_preset"]
+            other_free = [r for r in capable_free if r is not chosen]
+            alt_free = max(other_free, key=rank_key) if other_free else None
+
+            if chosen["fits_now"]:
                 skipped = []
                 for r in annotated:
                     if r is chosen:
@@ -517,15 +517,20 @@ def select_relevant_gpu(
                     f"Auto-selected {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}, "
                     f"{free_gib:.1f} GiB free -> {preset_pick}){skip_text}"
                 )
-        elif capable_all:
-            chosen = max(capable_all, key=rank_key)
-            total_gib = (chosen.get("mem_total") or 0) / 1024.0
-            free_gib = (chosen.get("mem_free") or 0) / 1024.0
-            reason = (
-                f"Selected primary GPU {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}), "
-                f"but only {free_gib:.1f} GiB VRAM is currently free"
-            )
+            elif alt_free is not None:
+                alt_free_gib = (alt_free.get("mem_free") or 0) / 1024.0
+                reason = (
+                    f"Primary GPU {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}) "
+                    f"currently has {free_gib:.1f} GiB free; free VRAM to run on it or switch to "
+                    f"{alt_free['short_name']} ({alt_free_gib:.1f} GiB free)"
+                )
+            else:
+                reason = (
+                    f"Selected primary GPU {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}), "
+                    f"currently {free_gib:.1f} GiB VRAM free"
+                )
         else:
+            alt_free = None
             pool = discrete_all if discrete_all else annotated
             chosen = max(pool, key=rank_key)
             total_gib = (chosen.get("mem_total") or 0) / 1024.0
@@ -533,16 +538,23 @@ def select_relevant_gpu(
                 f"Detected {chosen['short_name']} ({total_gib:.1f} GiB, {chosen['backend']}) -- "
                 f"below the ~10 GiB VRAM minimum for full GPU offload"
             )
+    else:
+        alt_free = None
 
     chosen["selected"] = True
     chosen["role"] = "primary"
-    chosen_preset = chosen["free_fit_preset"] or chosen["recommended_preset"]
+    chosen_preset = chosen["recommended_preset"]
     return {
         "card": chosen,
         "all_gpus": annotated,
         "auto": auto,
         "backend": chosen["backend"],
         "recommended_preset": chosen_preset,
+        "alternate_free_gpu": (
+            {"name": alt_free["name"], "short_name": alt_free["short_name"], "mem_free": alt_free.get("mem_free")}
+            if alt_free is not None
+            else None
+        ),
         "reason": reason,
     }
 
