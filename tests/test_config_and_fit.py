@@ -14,9 +14,11 @@ from inkling_station.config import (
     LLAMA_CPP_LINUX_CUDART_ASSET,
     LLAMA_CPP_WIN_CUDA_ASSET,
     LLAMA_CPP_WIN_CUDART_ASSET,
+    MAINLINE_TARGET_REPOS,
     PRESETS,
     TARGET_REPO,
     Config,
+    draft_kv_types,
     fit_context,
     is_blackwell,
     recommended_preset,
@@ -130,7 +132,15 @@ class FitContextTests(unittest.TestCase):
         tailored_5090 = [m["id"] for m in cat_5090 if m["group"] in ("recommended", "tailored")]
         self.assertIn("q8xl-dflash2-32g", tailored_5090)
         self.assertIn("q4xl-dflash2-32g", tailored_5090)
+        self.assertIn("cyber-iq4nl-32g", tailored_5090)
+        self.assertIn("unbound-q4km-32g", tailored_5090)
+        self.assertIn("uncensored-q4k-32g", tailored_5090)
         self.assertIn("iq3-dflash2", tailored_5090)
+        by_id_5090 = {m["id"]: m for m in cat_5090}
+        self.assertEqual(by_id_5090["nvfp4-dflash2-32g"]["category"], "standard")
+        self.assertEqual(by_id_5090["cyber-iq4nl-32g"]["category"], "cybersecurity")
+        self.assertEqual(by_id_5090["unbound-q4km-32g"]["category"], "uncensored")
+        self.assertEqual(by_id_5090["uncensored-q4k-32g"]["category"], "uncensored")
 
         amd_6800 = {"name": "AMD Radeon RX 6800 XT", "vendor": "amd", "mem_total": 16384.0, "mem_free": 15200.0}
         cat_6800 = tailored_catalog(amd_6800, "vulkan")
@@ -138,6 +148,9 @@ class FitContextTests(unittest.TestCase):
         self.assertTrue(cat_6800[0]["is_default"])
         tailored_6800 = [m["id"] for m in cat_6800 if m["group"] in ("recommended", "tailored")]
         self.assertIn("q3xl-ngram", tailored_6800)
+        self.assertIn("cyber-iq3-16g", tailored_6800)
+        self.assertIn("uncensored-iq3-16g", tailored_6800)
+        self.assertIn("unbound-iq3m-16g", tailored_6800)
         self.assertIn("q2xl-dflash2-12g", tailored_6800)
         self.assertNotIn("q8xl-dflash2-32g", tailored_6800)
         by_id_6800 = {m["id"]: m for m in cat_6800}
@@ -148,7 +161,7 @@ class FitContextTests(unittest.TestCase):
         cat_3080 = tailored_catalog(nv_3080, "cuda")
         self.assertEqual(cat_3080[0]["id"], "q2xl-dflash2-12g")
         tailored_3080 = [m["id"] for m in cat_3080 if m["group"] in ("recommended", "tailored")]
-        self.assertEqual(tailored_3080, ["q2xl-dflash2-12g", "iq2-128k-dflash2"])
+        self.assertEqual(tailored_3080, ["q2xl-dflash2-12g", "iq2-128k-dflash2", "cyber-q2xl-12g", "uncensored-iq2-12g"])
 
 
 class CommandBuilderAndAssetsTests(unittest.TestCase):
@@ -240,11 +253,31 @@ class CommandBuilderAndAssetsTests(unittest.TestCase):
                     f"Preset {name} must reference a Mainline_Support/ target for stock llama.cpp",
                 )
             else:
-                self.assertEqual(
+                self.assertIn(
                     art["repo"],
-                    GGML_ORG_REPO,
-                    f"Preset {name} must come from official {GGML_ORG_REPO} or {TARGET_REPO}/Mainline_Support",
+                    MAINLINE_TARGET_REPOS,
+                    f"Preset {name} must come from verified mainline repos {MAINLINE_TARGET_REPOS} or {TARGET_REPO}/Mainline_Support",
                 )
+
+    def test_cybersecurity_and_uncensored_presets_fit_their_tiers(self) -> None:
+        # 32 GB RTX 5090 (28 GiB free)
+        for pid in ("cyber-iq4nl-32g", "unbound-q4km-32g", "uncensored-q4k-32g"):
+            fit = fit_context(28.0 * 1024, pid, os_headroom_gib=0.85)
+            self.assertIsNotNone(fit, pid)
+            assert fit is not None
+            self.assertEqual(fit["context"], 262144, pid)
+        # 16 GB RX 6800 XT (15.2 GiB free)
+        for pid, min_ctx in (("cyber-iq3-16g", 65536), ("uncensored-iq3-16g", 32768), ("unbound-iq3m-16g", 40960)):
+            fit = fit_context(15.2 * 1024, pid, os_headroom_gib=0.85)
+            self.assertIsNotNone(fit, pid)
+            assert fit is not None
+            self.assertGreaterEqual(fit["context"], min_ctx, pid)
+        # 12 GB RTX 3080 Ti (11.5 GiB free)
+        for pid in ("cyber-q2xl-12g", "uncensored-iq2-12g"):
+            fit = fit_context(11.5 * 1024, pid, os_headroom_gib=0.85)
+            self.assertIsNotNone(fit, pid)
+            assert fit is not None
+            self.assertGreaterEqual(fit["context"], 32768, pid)
 
     def test_ggml_device_list_parsing_and_vulkan_device_pinning(self) -> None:
         sample = """

@@ -87,6 +87,58 @@ class SettingsAndSubagentTests(unittest.TestCase):
         assert fit_1m is not None
         self.assertEqual(fit_1m["context"], NATIVE_MAX_CONTEXT)
 
+        # True FP8 KV (f8_e4m3/f8_e4m3) fits 262K on RTX 5090; non-linear IQ4_NL fits 768K on RTX 5090
+        fit_fp8 = fit_context(
+            27_500,
+            "nvfp4-dflash2-32g",
+            max_context=262_144,
+            kv_override=("f8_e4m3", "f8_e4m3"),
+            os_headroom_gib=0.85,
+        )
+        self.assertIsNotNone(fit_fp8)
+        assert fit_fp8 is not None
+        self.assertEqual(fit_fp8["context"], 262_144)
+        self.assertEqual((fit_fp8["kv_k"], fit_fp8["kv_v"]), ("f8_e4m3", "f8_e4m3"))
+
+        fit_iq4nl = fit_context(
+            28_500,
+            "nvfp4-dflash2-32g",
+            max_context=786_432,
+            kv_override=("iq4_nl", "iq4_nl"),
+            os_headroom_gib=0.85,
+        )
+        self.assertIsNotNone(fit_iq4nl)
+        assert fit_iq4nl is not None
+        self.assertEqual(fit_iq4nl["context"], 786_432)
+        self.assertEqual((fit_iq4nl["kv_k"], fit_iq4nl["kv_v"]), ("iq4_nl", "iq4_nl"))
+
+    def test_fp8_and_iq4nl_kv_auto_map_dflash2_draft_kv_types(self) -> None:
+        cfg = Config(mock=True, preset="nvfp4-dflash2-32g", backend="cuda")
+        cur = settings.values(cfg)
+        for kv_choice in ("f8_e4m3/f8_e4m3", "iq4_nl/iq4_nl"):
+            merged, err, field = settings.validate(cfg, cur, {"kv_cache": kv_choice})
+            self.assertEqual(err, "", kv_choice)
+            self.assertEqual(field, "", kv_choice)
+            self.assertEqual(merged["kv_cache"], kv_choice)
+
+        # DFlash2 rejects f8_e4m3 in llama.cpp b12905 -> draft must auto-map to q8_0/q8_0
+        cmd_fp8, _ = build_command(
+            cfg, Path("/bin/llama-server"), "nvfp4-dflash2-32g", 262_144, "f8_e4m3", "f8_e4m3", backend="cuda"
+        )
+        self.assertEqual(cmd_fp8[cmd_fp8.index("--cache-type-k") + 1], "f8_e4m3")
+        self.assertEqual(cmd_fp8[cmd_fp8.index("--cache-type-v") + 1], "f8_e4m3")
+        self.assertEqual(cmd_fp8[cmd_fp8.index("--spec-draft-type-k") + 1], "q8_0")
+        self.assertEqual(cmd_fp8[cmd_fp8.index("--spec-draft-type-v") + 1], "q8_0")
+
+        # DFlash2 iq4_nl draft slows decode -> draft auto-maps to q4_0/q4_0 while target stays iq4_nl
+        cmd_iq4, _ = build_command(
+            cfg, Path("/bin/llama-server"), "nvfp4-dflash2-32g", 524_288, "iq4_nl", "iq4_nl", backend="cuda"
+        )
+        self.assertEqual(cmd_iq4[cmd_iq4.index("--cache-type-k") + 1], "iq4_nl")
+        self.assertEqual(cmd_iq4[cmd_iq4.index("--cache-type-v") + 1], "iq4_nl")
+        self.assertEqual(cmd_iq4[cmd_iq4.index("--spec-draft-type-k") + 1], "q4_0")
+        self.assertEqual(cmd_iq4[cmd_iq4.index("--spec-draft-type-v") + 1], "q4_0")
+
     def test_compute_subagent_context_scales_cleanly(self) -> None:
         self.assertEqual(compute_subagent_context(262_144, 1, True), (0, False))
         self.assertEqual(compute_subagent_context(262_144, 2, False), (0, False))

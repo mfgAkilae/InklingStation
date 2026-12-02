@@ -29,6 +29,7 @@ from .config import (
     SUBAGENT_MODEL_ID,
     Config,
     compute_subagent_context,
+    draft_kv_types,
     fit_context,
     preset_weights_gib,
     resolve_backend,
@@ -305,11 +306,12 @@ def build_command(
         drafter_key = preset.get("drafter")
         if drafter_key:
             drafter_path = models_dir / ARTIFACTS[drafter_key]["local"]
+            draft_k, draft_v = draft_kv_types(kv_k, kv_v, preset["spec_type"])
             cmd += [
                 "--spec-draft-model", str(drafter_path),
                 "--n-gpu-layers-draft", "99",
-                "--spec-draft-type-k", kv_k,
-                "--spec-draft-type-v", kv_v,
+                "--spec-draft-type-k", draft_k,
+                "--spec-draft-type-v", draft_v,
                 "--spec-draft-n-max", str(draft_max),
                 "--spec-draft-n-min", "0",
                 "--spec-draft-sampling", config.draft_sampling,

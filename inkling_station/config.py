@@ -26,7 +26,15 @@ MIN_SUBAGENT_CONTEXT = 65536
 CONTEXT_CHOICES: tuple[int, ...] = (
     0, 32768, 65536, 131072, 262144, 393216, 524288, 786432, NATIVE_MAX_CONTEXT,
 )
-KV_CACHE_CHOICES: tuple[str, ...] = ("auto", "q8_0/q4_0", "q4_0/q4_0", "q8_0/q8_0", "f16/f16")
+KV_CACHE_CHOICES: tuple[str, ...] = (
+    "auto",
+    "q8_0/q4_0",
+    "f8_e4m3/f8_e4m3",
+    "q4_0/q4_0",
+    "iq4_nl/iq4_nl",
+    "q8_0/q8_0",
+    "f16/f16",
+)
 DRAFT_SAMPLING_MODES: tuple[str, ...] = ("probabilistic", "greedy")
 MAX_SLOTS = 4
 MAX_DRAFT_TOKENS = 15
@@ -52,6 +60,24 @@ TARGET_REPO = "unsloth/Inkling-2-Mini-GGUF"
 TARGET_REV = "8078d149286eec7193795413b9e0643da6d11fa1"
 DFLASH2_REPO = "maternion/Inkling-2-Mini-DFlash2-GGUF"
 DFLASH2_REV = "99bde2f1a9da85b636037de946040c4c98623f08"
+
+# Verified Apache-2.0 community checkpoints (GGUF v3 header-verified: general.architecture=inkling2_loop,
+# context_length=1048576, vocab=200058 -> 100% compatible with stock llama.cpp b12905 and DFlash2).
+CYBER_REPO = "sergiogmn/Inkling-2-Mini-Cyber-GGUF"
+CYBER_REV = "927509d8d084d9fd5db8fea347e66c67635c8ce5"
+CYBER_SAIKO_REPO = "Saiko016/Inkling-2-Mini-Cyber-GGUF"
+CYBER_SAIKO_REV = "58d09292184760210236ac121fa324e0f698f1b7"
+UNBOUND_REPO = "nokeepai/Inkling-2-Mini-Unbound-GGUF"
+UNBOUND_REV = "6b0dba38f61bee699689542ec2a9a82750f04341"
+UNCENSORED_REPO = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
+UNCENSORED_REV = "08c8d66f208fc48bb0d801cd5374e38fc691cfd3"
+MAINLINE_TARGET_REPOS: tuple[str, ...] = (
+    GGML_ORG_REPO,
+    CYBER_REPO,
+    CYBER_SAIKO_REPO,
+    UNBOUND_REPO,
+    UNCENSORED_REPO,
+)
 
 _BLACKWELL_RE = re.compile(r"rtx\s*50\d\d|rtx\s*pro\s*[456]000\s*blackwell|blackwell|\bb[12]00\b|\bgb200\b", re.I)
 
@@ -131,6 +157,72 @@ ARTIFACTS: dict[str, dict] = {
         "bytes": 8_486_237_632,
         "role": "target",
     },
+    # ---- Verified Cybersecurity targets (Apache-2.0, mainline inkling2_loop, DFlash2 compatible) ----
+    "target_cyber_iq4_nl": {
+        "repo": CYBER_REPO,
+        "rev": CYBER_REV,
+        "remote": "Inkling-2-Mini-Cyber-IQ4_NL.gguf",
+        "local": "Inkling-2-Mini-Cyber-IQ4_NL.gguf",
+        "bytes": 17_627_940_768,
+        "role": "target",
+    },
+    "target_cyber_iq3_xxs": {
+        "repo": CYBER_SAIKO_REPO,
+        "rev": CYBER_SAIKO_REV,
+        "remote": "inkling-cyber-UD-IQ3_XXS.gguf",
+        "local": "inkling-cyber-UD-IQ3_XXS.gguf",
+        "bytes": 11_608_157_728,
+        "role": "target",
+    },
+    "target_cyber_q2_k_xl": {
+        "repo": CYBER_SAIKO_REPO,
+        "rev": CYBER_SAIKO_REV,
+        "remote": "inkling-cyber-UD-Q2_K_XL.gguf",
+        "local": "inkling-cyber-UD-Q2_K_XL.gguf",
+        "bytes": 9_068_744_224,
+        "role": "target",
+    },
+    # ---- Verified Uncensored & Anti-Overthink targets (Apache-2.0, mainline inkling2_loop) ----
+    "target_unbound_q4_k_m": {
+        "repo": UNBOUND_REPO,
+        "rev": UNBOUND_REV,
+        "remote": "Inkling-2-Mini-Unbound-v3.1-Q4_K_M.gguf",
+        "local": "Inkling-2-Mini-Unbound-v3.1-Q4_K_M.gguf",
+        "bytes": 17_782_517_280,
+        "role": "target",
+    },
+    "target_unbound_iq3_m": {
+        "repo": UNBOUND_REPO,
+        "rev": UNBOUND_REV,
+        "remote": "Inkling-2-Mini-Unbound-v3.1-IQ3_M.gguf",
+        "local": "Inkling-2-Mini-Unbound-v3.1-IQ3_M.gguf",
+        "bytes": 13_258_938_528,
+        "role": "target",
+    },
+    "target_uncensored_q4_k": {
+        "repo": UNCENSORED_REPO,
+        "rev": UNCENSORED_REV,
+        "remote": "Inkling-2-Mini-Uncensored-AD-Q4_K.gguf",
+        "local": "Inkling-2-Mini-Uncensored-AD-Q4_K.gguf",
+        "bytes": 16_525_559_776,
+        "role": "target",
+    },
+    "target_uncensored_iq3_xxs": {
+        "repo": UNCENSORED_REPO,
+        "rev": UNCENSORED_REV,
+        "remote": "Inkling-2-Mini-Uncensored-AD-IQ3_XXS.gguf",
+        "local": "Inkling-2-Mini-Uncensored-AD-IQ3_XXS.gguf",
+        "bytes": 12_659_263_456,
+        "role": "target",
+    },
+    "target_uncensored_iq2_m": {
+        "repo": UNCENSORED_REPO,
+        "rev": UNCENSORED_REV,
+        "remote": "Inkling-2-Mini-Uncensored-AD-IQ2_M.gguf",
+        "local": "Inkling-2-Mini-Uncensored-AD-IQ2_M.gguf",
+        "bytes": 8_665_091_680,
+        "role": "target",
+    },
     "dflash2_bf16": {
         "repo": DFLASH2_REPO,
         "rev": DFLASH2_REV,
@@ -180,19 +272,25 @@ ARTIFACTS: dict[str, dict] = {
 KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
     ("f16", "f16"): 32_768,
     ("q8_0", "q8_0"): 17_600,
+    ("f8_e4m3", "f8_e4m3"): 16_384,
     ("q8_0", "q4_0"): 13_600,
     ("q4_0", "q4_0"): 9_600,
+    ("iq4_nl", "iq4_nl"): 9_216,
 }
 
-# DFlash2 adds a 5-layer block-diffusion draft context (1 global + 4 SWA-2048 layers).
-# With --spec-draft-type-k/v matching target KV quantization, live RTX 5090 measurements are:
-#   q8_0/q4_0 @ 262K -> 4.64 GiB total KV (~19,000 B/tok target+draft)
-#   q4_0/q4_0 @ 524K -> 6.29 GiB total KV (~12,900 B/tok target+draft)
+# DFlash2 + FlashAttention MMA compute-scratch scaling per token.
+# Live RTX 5090 measurements on llama.cpp b12905:
+#   f8_e4m3/f8_e4m3 @ 262K -> 4.12 GiB KV + 1.91 GiB FA compute (~22,800 B/tok effective)
+#   q8_0/q4_0       @ 262K -> 4.64 GiB effective (~19,000 B/tok)
+#   q4_0/q4_0       @ 524K -> 6.29 GiB effective (~12,900 B/tok)
+#   iq4_nl/iq4_nl   @ 524K -> 4.57 GiB KV + 0.16 GiB vec-FA compute (~9,600 B/tok; saves ~3.1 GiB vs q4_0)
 DFLASH2_KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
     ("f16", "f16"): 8_200,
     ("q8_0", "q8_0"): 6_800,
+    ("f8_e4m3", "f8_e4m3"): 6_400,
     ("q8_0", "q4_0"): 5_400,
     ("q4_0", "q4_0"): 3_300,
+    ("iq4_nl", "iq4_nl"): 400,
 }
 
 RUNTIME_BASE_GIB = 1.25  # CUDA/Vulkan runtime + inkling2_loop compute buffer at b=2048 / ub=512
@@ -600,6 +698,275 @@ PRESETS: dict[str, dict] = {
         "tradeoff": "Most aggressive quantization in the catalog — choose Q2_K_XL or IQ3_XXS whenever VRAM allows.",
         "note": "Ultra-compact 8.5 GB target: maximum context headroom on 12 GB cards or 128K + Vision alongside heavy apps on 16 GB.",
     },
+    # ---- Cybersecurity (Authorized Security Research, Red-Team & Detection Engineering) ----
+    "cyber-iq4nl-32g": {
+        "category": "cybersecurity",
+        "title": "Cyber IQ4_NL · Security & Red-Team",
+        "quant_badge": "CYBER IQ4",
+        "badge": "Cybersecurity",
+        "label": "[24-32 GB] Cyber IQ4_NL + DFlash2 Q8 (262K, Security)",
+        "tier": "32gb",
+        "min_vram_gib": 22,
+        "target": "target_cyber_iq4_nl",
+        "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 262144,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "Cyber IQ4_NL + DFlash2 Q8",
+        "quality_score": 4,
+        "quality_label": "4-Bit imatrix (99.9935% base weights intact)",
+        "speed_score": 5,
+        "speed_label": "Very Fast · Full DFlash2 Q8 compatibility",
+        "tagline": "Surgical 0.0065% weight edit for authorized security research, vulnerability analysis, exploit PoCs, and detection engineering.",
+        "why_choose": (
+            "Built from sergiogmn/Inkling-2-Mini-Cyber-GGUF (Apache-2.0): modifies only 20 of 704 tensors "
+            "(self_attn.o_proj in layers 4–23, 0.0065% of parameters) on top of the official ggml-org IQ4_NL layout. "
+            "Because 99.9935% of weights stay untouched, coding accuracy and DFlash2 Q8 speculative draft acceptance remain near stock."
+        ),
+        "best_for": "Authorized penetration testing, CTF challenges, reverse engineering, CVE reproduction, and purple/blue-team detection rules on 24–32 GB GPUs.",
+        "tradeoff": "Non-linear 4-bit IQ4_NL quant (17.6 GB); fits full 262K on 32 GB GPUs and ~160–192K on 24 GB GPUs (or 262K with 4-bit KV).",
+        "note": "Surgical Inkling-2-Mini-Cyber IQ4_NL (17.6 GB) + DFlash2 Q8 for authorized security research & red-team engineering on 24–32 GB GPUs.",
+    },
+    "cyber-iq3-16g": {
+        "category": "cybersecurity",
+        "title": "Cyber UD-IQ3_XXS · 16 GB Security",
+        "quant_badge": "CYBER IQ3",
+        "badge": "16 GB Cyber",
+        "label": "[16 GB] Cyber IQ3_XXS + DFlash2 Q4 (64K, Security)",
+        "tier": "16gb",
+        "min_vram_gib": 14,
+        "target": "target_cyber_iq3_xxs",
+        "drafter": "dflash2_q4",
+        "drafter_label": "DFlash2 Q4 + ngram-mod (7 draft tokens)",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 65536,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "Cyber UD-IQ3_XXS + DFlash2 Q4",
+        "quality_score": 3,
+        "quality_label": "Balanced 3-Bit Dynamic (Cybersecurity fine-tune)",
+        "speed_score": 5,
+        "speed_label": "Fastest on 16 GB · 3-bit bandwidth + DFlash2 Q4",
+        "tagline": "11.6 GB 3-bit dynamic Cybersecurity Inkling 2 Mini paired with DFlash2 Q4 — fits 64K context cleanly on 16 GB GPUs.",
+        "why_choose": (
+            "Quantizes the Inkling-2-Mini-Cyber checkpoint using Unsloth Dynamic 3-bit precision (Saiko016/Inkling-2-Mini-Cyber-GGUF, Apache-2.0) "
+            "so 16 GB GPUs like AMD RX 6800 XT and RTX 4080/5080 keep full DFlash2 acceleration and 64K context completely in VRAM."
+        ),
+        "best_for": "Security auditing, CTF solving, malware analysis, and exploit triage on 16 GB GPUs (RX 6800 XT, RTX 4080/5080).",
+        "tradeoff": "3-bit expert quantization trades a little nuance compared to Cyber IQ4_NL in exchange for fitting comfortably inside 16 GB.",
+        "note": "16 GB Cybersecurity build (11.6 GB UD-IQ3_XXS + DFlash2 Q4, 64K context) for RX 6800 XT & 16 GB GPUs.",
+    },
+    "cyber-q2xl-12g": {
+        "category": "cybersecurity",
+        "title": "Cyber UD-Q2_K_XL · 12 GB Security",
+        "quant_badge": "CYBER Q2",
+        "badge": "12 GB Cyber",
+        "label": "[12-16 GB] Cyber Q2_K_XL + DFlash2 Q4 (64-128K, Security)",
+        "tier": "12gb",
+        "min_vram_gib": 11,
+        "target": "target_cyber_q2_k_xl",
+        "drafter": "dflash2_q4",
+        "drafter_label": "DFlash2 Q4 + ngram-mod (7 draft tokens)",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 131072,
+        "kv_k": "q4_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "Cyber UD-Q2_K_XL + DFlash2 Q4",
+        "quality_score": 2,
+        "quality_label": "Compact 2-Bit Dynamic XL (Cybersecurity)",
+        "speed_score": 5,
+        "speed_label": "Ultra-Fast · 9.1 GB footprint + DFlash2 Q4",
+        "tagline": "Compact 9.1 GB 2-bit XL Cybersecurity build that runs fully in VRAM on 12 GB GPUs (RTX 3080 Ti / 4070) or 128K on 16 GB.",
+        "why_choose": (
+            "Brings Inkling-2-Mini-Cyber (Apache-2.0) down to 9.1 GB while preserving higher precision on attention and routing layers, "
+            "keeping full DFlash2 Q4 speculative decoding on 12 GB cards without spilling to system RAM."
+        ),
+        "best_for": "Authorized security research and CTF workflows on 12 GB GPUs (RTX 3080 Ti, RTX 4070) or long 128K log triage on 16 GB cards.",
+        "tradeoff": "2-bit MoE compression is less precise than Cyber IQ3_XXS or Cyber IQ4_NL on complex binary analysis.",
+        "note": "Compact 9.1 GB Cybersecurity build for 12 GB GPUs (~64K) or 128K context on 16 GB GPUs.",
+    },
+    # ---- Uncensored & Anti-Overthink (Abliterated / Unbound) ----
+    "unbound-q4km-32g": {
+        "category": "uncensored",
+        "title": "Unbound v3.1 Q4_K_M · Uncensored + Prime",
+        "quant_badge": "UNBOUND Q4",
+        "badge": "Uncensored · Fast Think",
+        "label": "[24-32 GB] Unbound v3.1 Q4_K_M + DFlash2 Q8 (262K, Anti-Overthink)",
+        "tier": "32gb",
+        "min_vram_gib": 22,
+        "target": "target_unbound_q4_k_m",
+        "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 262144,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "Unbound v3.1 Q4_K_M + DFlash2 Q8",
+        "quality_score": 4,
+        "quality_label": "Strong 4-Bit (Abliterated + Prime anti-overthink)",
+        "speed_score": 5,
+        "speed_label": "Very Fast · Shorter thinking loops + DFlash2 Q8",
+        "tagline": "Conversation-aware uncensored Inkling 2 Mini v3.1 with the Prime add-on that curbs runaway thinking loops and acts faster.",
+        "why_choose": (
+            "From nokeepai/Inkling-2-Mini-Unbound-GGUF v3.1 (Apache-2.0, 328K+ downloads): combines conversation-aware abliteration "
+            "with the Prime add-on trained to reduce redundant chain-of-thought rambling — cutting wall-clock reasoning time while remaining "
+            "100% compatible with stock llama.cpp b12905 and DFlash2 Q8."
+        ),
+        "best_for": "Uncensored coding, security, and research workflows on 24–32 GB GPUs where you also want shorter, snappier reasoning traces.",
+        "tradeoff": "At 17.8 GB, fits full 262K on 32 GB GPUs and ~160K on 24 GB GPUs (use 4-bit KV for 262K on 24 GB or 512K on 32 GB).",
+        "note": "Unbound v3.1 Q4_K_M (17.8 GB, uncensored + Prime anti-overthink) + DFlash2 Q8 for 24–32 GB GPUs.",
+    },
+    "uncensored-q4k-32g": {
+        "category": "uncensored",
+        "title": "Uncensored AD-Q4_K · Adaptive 4-Bit",
+        "quant_badge": "UNCENS Q4",
+        "badge": "Uncensored · 24-32 GB",
+        "label": "[24-32 GB] Uncensored AD-Q4_K + DFlash2 Q8 (262K)",
+        "tier": "24gb",
+        "min_vram_gib": 20,
+        "target": "target_uncensored_q4_k",
+        "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 262144,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "Uncensored AD-Q4_K + DFlash2 Q8",
+        "quality_score": 4,
+        "quality_label": "High 4-Bit Adaptive Dynamic (1.76M+ downloads)",
+        "speed_score": 5,
+        "speed_label": "Very Fast · Compact 16.5 GB + DFlash2 Q8",
+        "tagline": "Popular AtomicChat uncensored Inkling 2 Mini in a compact 16.5 GB Adaptive-Dynamic 4-bit quant — extra VRAM room for 262K–512K.",
+        "why_choose": (
+            "From AtomicChat/Inkling-2-Mini-Uncensored-GGUF (Apache-2.0, 1.76M+ downloads): pre-merged uncensored weights using "
+            "Adaptive-Dynamic (AD) 4-bit quantization. Saves ~1.2 GB vs standard Q4_K_M, giving 24 GB GPUs ~224–262K context "
+            "and 32 GB GPUs extra headroom for 512K context or multi-slot subagents."
+        ),
+        "best_for": "Uncensored daily coding and creative/technical tasks on 24–32 GB GPUs with maximum 4-bit context headroom.",
+        "tradeoff": "Retains base Inkling 2 Mini's standard thinking verbosity (choose Unbound v3.1 if you also want the Prime anti-overthink add-on).",
+        "note": "AtomicChat Uncensored AD-Q4_K (16.5 GB) + DFlash2 Q8 — compact 4-bit uncensored build for 24–32 GB GPUs.",
+    },
+    "uncensored-iq3-16g": {
+        "category": "uncensored",
+        "title": "Uncensored AD-IQ3_XXS · 16 GB DFlash2",
+        "quant_badge": "UNCENS IQ3",
+        "badge": "16 GB Uncensored",
+        "label": "[16 GB] Uncensored IQ3_XXS + DFlash2 Q4 (48K)",
+        "tier": "16gb",
+        "min_vram_gib": 14,
+        "target": "target_uncensored_iq3_xxs",
+        "drafter": "dflash2_q4",
+        "drafter_label": "DFlash2 Q4 + ngram-mod (7 draft tokens)",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 49152,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "Uncensored AD-IQ3_XXS + DFlash2 Q4",
+        "quality_score": 3,
+        "quality_label": "Balanced 3-Bit Adaptive Dynamic (Uncensored)",
+        "speed_score": 5,
+        "speed_label": "Very Fast · 3-bit bandwidth + DFlash2 Q4",
+        "tagline": "12.7 GB AtomicChat uncensored 3-bit build with DFlash2 Q4 acceleration — stays completely in VRAM on 16 GB GPUs.",
+        "why_choose": (
+            "Combines AtomicChat's uncensored Adaptive-Dynamic 3-bit weights (12.7 GB) with the lightweight 300 MB DFlash2 Q4 drafter "
+            "so 16 GB GPUs (RX 6800 XT, RTX 4080/5080) get fast speculative decoding and ~40–48K context (or 64K with 4-bit KV)."
+        ),
+        "best_for": "16 GB GPUs that want uncensored Inkling 2 Mini with full DFlash2 speculative decoding speed.",
+        "tradeoff": "Slightly larger than stock UD-IQ3_XXS (+1.0 GB), leaving ~40–48K context with q8_0/q4_0 KV on Windows 16 GB.",
+        "note": "AtomicChat Uncensored AD-IQ3_XXS (12.7 GB) + DFlash2 Q4 for 16 GB GPUs (~40–48K context).",
+    },
+    "unbound-iq3m-16g": {
+        "category": "uncensored",
+        "title": "Unbound v3.1 IQ3_M · 16 GB Anti-Overthink",
+        "quant_badge": "UNBOUND IQ3",
+        "badge": "16 GB Fast Think",
+        "label": "[16 GB] Unbound v3.1 IQ3_M + ngram-mod (48K, Anti-Overthink)",
+        "tier": "16gb",
+        "min_vram_gib": 15,
+        "target": "target_unbound_iq3_m",
+        "drafter": None,
+        "drafter_label": "ngram-mod only (0 MB extra VRAM)",
+        "spec_type": "ngram-mod",
+        "draft_n_max": 16,
+        "context": 49152,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "Unbound v3.1 IQ3_M + ngram",
+        "quality_score": 4,
+        "quality_label": "Higher 3-Bit IQ3_M + Prime anti-overthink",
+        "speed_score": 4,
+        "speed_label": "Snappy · Shorter thinking + zero-VRAM ngram-mod",
+        "tagline": "Higher-precision 13.3 GB Unbound v3.1 (uncensored + Prime anti-overthink) for 16 GB GPUs using zero-VRAM ngram-mod.",
+        "why_choose": (
+            "Allocates the full 16 GB VRAM budget to Unbound v3.1's higher-precision IQ3_M weights (13.3 GB) while benefiting from "
+            "the Prime add-on's shorter reasoning chains and zero-VRAM ngram-mod acceleration on code edits."
+        ),
+        "best_for": "16 GB GPUs wanting maximum 3-bit uncensored quality and reduced thinking verbosity without hitting VRAM limits.",
+        "tradeoff": "Uses prompt ngram-mod instead of DFlash2 to keep 48K context comfortably inside 16 GB VRAM.",
+        "note": "Unbound v3.1 IQ3_M (13.3 GB, uncensored + Prime anti-overthink) + zero-VRAM ngram-mod for 16 GB GPUs.",
+    },
+    "uncensored-iq2-12g": {
+        "category": "uncensored",
+        "title": "Uncensored AD-IQ2_M · 12 GB Compact",
+        "quant_badge": "UNCENS IQ2",
+        "badge": "12 GB Uncensored",
+        "label": "[12-16 GB] Uncensored AD-IQ2_M + DFlash2 Q4 (64-128K)",
+        "tier": "12gb",
+        "min_vram_gib": 10,
+        "target": "target_uncensored_iq2_m",
+        "drafter": "dflash2_q4",
+        "drafter_label": "DFlash2 Q4 + ngram-mod (7 draft tokens)",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 131072,
+        "kv_k": "q4_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "Uncensored AD-IQ2_M + DFlash2 Q4",
+        "quality_score": 2,
+        "quality_label": "Compact 2-Bit Adaptive Dynamic (Uncensored)",
+        "speed_score": 5,
+        "speed_label": "Ultra-Fast · 8.7 GB footprint + DFlash2 Q4",
+        "tagline": "Compact 8.7 GB uncensored Inkling 2 Mini with DFlash2 Q4 — fits 12 GB GPUs (RTX 3080 Ti) or unlocks 128K on 16 GB.",
+        "why_choose": (
+            "AtomicChat's smallest Adaptive-Dynamic 2-bit build (8.7 GB) leaves plenty of spare VRAM on 12 GB GPUs for DFlash2 Q4 "
+            "speculative decoding and 48K–64K context, or full 128K + Vision on 16 GB cards."
+        ),
+        "best_for": "Uncensored local inference on 12 GB GPUs (RTX 3080 Ti, RTX 4070) or 128K long-context sessions on 16 GB GPUs.",
+        "tradeoff": "2-bit quantization loses some multi-file coding sharpness compared to 3-bit and 4-bit builds.",
+        "note": "Compact 8.7 GB AtomicChat Uncensored AD-IQ2_M + DFlash2 Q4 for 12 GB GPUs (~48–64K) or 128K on 16 GB.",
+    },
 }
 
 VALID_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -710,6 +1077,19 @@ def parse_kv_cache(kv_cache: str, preset_name: str) -> tuple[str, str]:
     return preset["kv_k"], preset["kv_v"]
 
 
+def draft_kv_types(kv_k: str, kv_v: str, spec_type: str = "") -> tuple[str, str]:
+    """Resolve compatible KV types for the speculative draft model.
+
+    llama.cpp b12905 rejects f8_e4m3 on architecture 'dflash' and slows down on iq4_nl draft KV.
+    DFlash2's local KV buffer is only ~14–27 MiB, so map f8_e4m3 -> q8_0 and iq4_nl -> q4_0.
+    """
+    if "dflash" in (spec_type or "").lower():
+        dk = "q8_0" if kv_k == "f8_e4m3" else ("q4_0" if kv_k == "iq4_nl" else kv_k)
+        dv = "q8_0" if kv_v == "f8_e4m3" else ("q4_0" if kv_v == "iq4_nl" else kv_v)
+        return dk, dv
+    return kv_k, kv_v
+
+
 def compute_subagent_context(pool_context: int, slots: int, main_first: bool) -> tuple[int, bool]:
     """Subagent context budget when 'main session first' is active with >= 2 unified slots.
 
@@ -818,13 +1198,28 @@ def tailored_catalog(
     # Which presets belong directly in the primary GPU-tailored picker for each VRAM tier
     tier_primary: dict[str, tuple[str, ...]] = {
         "32gb": (
-            ("nvfp4-dflash2-32g", "q8xl-dflash2-32g", "q4xl-dflash2-32g", "q4xl-dspark-32g", "iq3-dflash2")
+            (
+                "nvfp4-dflash2-32g", "q8xl-dflash2-32g", "q4xl-dflash2-32g", "q4xl-dspark-32g",
+                "cyber-iq4nl-32g", "unbound-q4km-32g", "uncensored-q4k-32g", "iq3-dflash2",
+            )
             if blackwell
-            else ("q4xl-dflash2-32g", "q8xl-dflash2-32g", "iq4nl-dflash2-24g", "q4xl-dspark-32g", "iq3-dflash2")
+            else (
+                "q4xl-dflash2-32g", "q8xl-dflash2-32g", "iq4nl-dflash2-24g", "q4xl-dspark-32g",
+                "cyber-iq4nl-32g", "unbound-q4km-32g", "uncensored-q4k-32g", "iq3-dflash2",
+            )
         ),
-        "24gb": ("iq4xs-dflash2-24g", "iq4nl-dflash2-24g", "q4xl-dflash2-32g", "q4xl-dspark-32g", "iq3-dflash2"),
-        "16gb": ("iq3-dflash2", "iq3-dflash2-q8", "iq3-dspark", "q3xl-ngram", "q2xl-dflash2-12g", "iq2-128k-dflash2"),
-        "12gb": ("q2xl-dflash2-12g", "iq2-128k-dflash2"),
+        "24gb": (
+            "iq4xs-dflash2-24g", "iq4nl-dflash2-24g", "q4xl-dflash2-32g", "q4xl-dspark-32g",
+            "cyber-iq4nl-32g", "uncensored-q4k-32g", "unbound-q4km-32g", "iq3-dflash2",
+        ),
+        "16gb": (
+            "iq3-dflash2", "iq3-dflash2-q8", "iq3-dspark", "q3xl-ngram",
+            "cyber-iq3-16g", "uncensored-iq3-16g", "unbound-iq3m-16g",
+            "q2xl-dflash2-12g", "iq2-128k-dflash2",
+        ),
+        "12gb": (
+            "q2xl-dflash2-12g", "iq2-128k-dflash2", "cyber-q2xl-12g", "uncensored-iq2-12g",
+        ),
     }
     primary_list = tier_primary.get(tier, tier_primary["16gb"])
     engine_bytes = 660_000_000 if backend == "cuda" else 40_000_000
@@ -912,6 +1307,7 @@ def tailored_catalog(
         }.get(spec_effective, "Speculative decoding is disabled (--no-spec); every token runs a standard target pass.")
         items.append({
             "id": preset_id,
+            "category": preset.get("category", "standard"),
             "title": preset["title"],
             "quant_badge": preset["quant_badge"],
             "label": preset["label"],

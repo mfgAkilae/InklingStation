@@ -290,6 +290,7 @@ class Station:
             "catalog": catalog,
             "presets": {
                 k: {
+                    "category": v.get("category", "standard"),
                     "title": v["title"],
                     "badge": v["badge"],
                     "label": v["label"],

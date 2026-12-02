@@ -160,10 +160,23 @@ select:disabled { opacity: .55; cursor: not-allowed; }
 .mrow-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; padding-top: 4px; border-top: 1px solid var(--line); }
 .qbadge { font: 700 11px var(--mono); letter-spacing: .03em; padding: 2px 8px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line-strong); color: var(--ink); white-space: nowrap; }
 .qbadge[data-q="nvfp4"] { background: rgba(92, 200, 214, .22); border-color: var(--data); color: var(--data); }
+.qbadge[data-cat="cybersecurity"] { background: rgba(226, 169, 59, .18); border-color: rgba(226, 169, 59, .65); color: var(--warn); }
+.qbadge[data-cat="uncensored"] { background: rgba(196, 130, 240, .18); border-color: rgba(196, 130, 240, .65); color: #d7a6ff; }
+@media (prefers-color-scheme: light) { .qbadge[data-cat="uncensored"] { color: #7a2db8; border-color: rgba(122, 45, 184, .5); background: rgba(122, 45, 184, .1); } }
 .mchip { font: 600 10.5px var(--display); letter-spacing: .02em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--ink-2); background: var(--panel); white-space: nowrap; }
 .mchip[data-tone="accent"] { border-color: rgba(92, 200, 214, .6); background: var(--data-soft); color: var(--data); }
 .mchip[data-tone="good"] { border-color: rgba(74, 210, 149, .5); background: rgba(74, 210, 149, .12); color: var(--good); }
-.mchip[data-tone="warn"] { border-color: rgba(240, 180, 65, .5); color: var(--warn); }
+.mchip[data-tone="warn"] { border-color: rgba(240, 180, 65, .5); background: rgba(240, 180, 65, .12); color: var(--warn); }
+.mchip[data-tone="purple"] { border-color: rgba(196, 130, 240, .55); background: rgba(196, 130, 240, .14); color: #d7a6ff; }
+@media (prefers-color-scheme: light) { .mchip[data-tone="purple"] { color: #7a2db8; border-color: rgba(122, 45, 184, .45); background: rgba(122, 45, 184, .1); } }
+.cat-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.ctab { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink-2); font: 600 12px var(--display); cursor: pointer; transition: border-color .14s, background .14s, color .14s; }
+.ctab:hover { border-color: var(--line-strong); color: var(--ink); }
+.ctab[aria-pressed="true"] { border-color: var(--data); background: var(--data-soft); color: var(--ink); }
+.ctab[data-cat="cybersecurity"][aria-pressed="true"] { border-color: rgba(226, 169, 59, .75); background: rgba(226, 169, 59, .16); color: var(--warn); }
+.ctab[data-cat="uncensored"][aria-pressed="true"] { border-color: rgba(196, 130, 240, .75); background: rgba(196, 130, 240, .16); color: #d7a6ff; }
+@media (prefers-color-scheme: light) { .ctab[data-cat="uncensored"][aria-pressed="true"] { color: #7a2db8; } }
+.ctab small { font: 500 11px var(--mono); opacity: .8; }
 .mrow-state { margin-left: auto; font: 600 11.5px var(--display); color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mrow-state[data-tone="good"] { color: var(--good); }
 .mrow-state[data-tone="accent"] { color: var(--data); }
@@ -539,7 +552,7 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
         <div class="row" data-key="context_size">
           <div>
             <label for="contextSize">Context size</label>
-            <small>Inkling 2 Mini and DFlash2 natively support up to <b>1M (1,048,576)</b> tokens with NoPE global layers. On a 32 GB RTX 5090 with NVFP4, 262K fits comfortably with <code>q8_0/q4_0</code> KV and 512K fits in VRAM with <code>q4_0/q4_0</code> KV; 1M fits in VRAM with compact quants.</small>
+            <small>Inkling 2 Mini and DFlash2 natively support up to <b>1M (1,048,576)</b> tokens with NoPE global layers. On a 32 GB RTX 5090 with NVFP4, 262K fits with <code>q8_0/q4_0</code> or <code>f8_e4m3</code> (FP8) KV, 512K fits fast with <code>q4_0/q4_0</code>, and 768K fits with <code>iq4_nl/iq4_nl</code>; 1M fits in VRAM with compact quants.</small>
             <small class="state" id="contextEstimate"></small>
           </div>
           <div class="line">
@@ -561,11 +574,13 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
         </div>
 
         <div class="row" data-key="kv_cache">
-          <div><label for="kvCache">KV cache (target + drafter)</label><small>Applied to both Inkling 2 Mini and DFlash2. <code>q8_0/q4_0</code> balances precision and speed; <code>q4_0/q4_0</code> cuts KV VRAM by ~32% to unlock 512K–1M context and lower long-context attention bandwidth.</small></div>
+          <div><label for="kvCache">KV cache (target + drafter)</label><small><code>q8_0/q4_0</code> balances precision and speed. <code>f8_e4m3/f8_e4m3</code> enables true FP8 E4M3 KV on Inkling 2 Mini (fast prefill &amp; tool reasoning; DFlash2 auto-uses <code>q8_0/q8_0</code>). <code>q4_0/q4_0</code> keeps full CUDA MMA speed for 512K. <code>iq4_nl/iq4_nl</code> uses non-linear 4-bit quantization (closest to NVFP4 KV) with minimal compute scratch to unlock up to 768K on 32 GB (slower vec FlashAttention than <code>q4_0</code>).</small></div>
           <select id="kvCache">
             <option value="auto">Preset default</option>
-            <option value="q8_0/q4_0">Q8_0 / Q4_0</option>
-            <option value="q4_0/q4_0">Q4_0 / Q4_0 (max context)</option>
+            <option value="q8_0/q4_0">Q8_0 / Q4_0 (balanced)</option>
+            <option value="f8_e4m3/f8_e4m3">F8_E4M3 / F8_E4M3 (FP8 KV)</option>
+            <option value="q4_0/q4_0">Q4_0 / Q4_0 (fast 4-bit · 512K)</option>
+            <option value="iq4_nl/iq4_nl">IQ4_NL / IQ4_NL (non-linear 4-bit · max ctx)</option>
             <option value="q8_0/q8_0">Q8_0 / Q8_0 (higher precision)</option>
             <option value="f16/f16">F16 / F16 (unquantized)</option>
           </select>
@@ -702,7 +717,7 @@ const nf1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFr
 const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
-const store = { state: null, samples: [], requests: [], log: [], lastT: 0, logSeq: 0, reqSeq: 0, range: 300, failures: 0, quit: false, heroMode: "", rate: [], showAllModels: false, inspectId: "" };
+const store = { state: null, samples: [], requests: [], log: [], lastT: 0, logSeq: 0, reqSeq: 0, range: 300, failures: 0, quit: false, heroMode: "", rate: [], showAllModels: false, inspectId: "", modelCategory: "all" };
 
 function duration(seconds) {
   seconds = Math.max(0, Math.round(seconds));
@@ -842,7 +857,9 @@ function render() {
         }
         select.appendChild(grp);
       };
-      addGroup(`Tailored for ${gpuLabelShort}`, tailored);
+      addGroup(`Tailored for ${gpuLabelShort} · Standard`, tailored.filter((m) => (m.category || "standard") === "standard"));
+      addGroup(`Tailored for ${gpuLabelShort} · Cybersecurity`, tailored.filter((m) => m.category === "cybersecurity"));
+      addGroup(`Tailored for ${gpuLabelShort} · Uncensored`, tailored.filter((m) => m.category === "uncensored"));
       addGroup("Other VRAM tiers", others);
     } else {
       for (const [key, value] of Object.entries(s.presets)) select.add(new Option(`${value.label}`, key));
@@ -987,9 +1004,16 @@ function renderGpuPills(s) {
   }).join("") + `</div>`;
 }
 
+function catChipHtml(cat) {
+  if (cat === "cybersecurity") return `<span class="mchip" data-tone="warn">Cybersecurity</span>`;
+  if (cat === "uncensored") return `<span class="mchip" data-tone="purple">Uncensored</span>`;
+  return "";
+}
+
 function renderRailRows(items, activeId, mode) {
   return `<div class="mrail">` + items.map((m) => {
     const active = m.id === activeId;
+    const cat = m.category || "standard";
     const qKey = String(m.quant_badge || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     const ctxK = m.context_fit_gpu ? `${Math.round(m.context_fit_gpu / 1024)}K ctx` : "Exceeds VRAM";
     let stateText = ctxK, stateTone = m.fits_gpu ? "" : "warn";
@@ -1003,7 +1027,7 @@ function renderRailRows(items, activeId, mode) {
     const attr = mode === "setup" ? `data-pick-model="${esc(m.id)}"` : `data-inspect-model="${esc(m.id)}"`;
     return `<button type="button" class="mrow" ${attr} data-active="${active}" data-fit="${m.fits_gpu}" aria-pressed="${active}">
       <div class="mrow-top">
-        <span class="qbadge" data-q="${esc(qKey)}">${esc(m.quant_badge || m.id)}</span>
+        <span class="qbadge" data-q="${esc(qKey)}" data-cat="${esc(cat)}">${esc(m.quant_badge || m.id)}</span>
         <b>${esc(m.title)}</b>
         <span class="mrow-state" data-tone="${stateTone}">${esc(stateText)}</span>
       </div>
@@ -1103,8 +1127,9 @@ function renderInspector(s, m, mode) {
   return `<div class="inspector">
     <div class="insp-head">
       <div class="insp-title">
-        <span class="qbadge" data-q="${esc(qKey)}">${esc(m.quant_badge || m.id)}</span>
+        <span class="qbadge" data-q="${esc(qKey)}" data-cat="${esc(m.category || "standard")}">${esc(m.quant_badge || m.id)}</span>
         <h3>${esc(m.title)}</h3>
+        ${catChipHtml(m.category || "standard")}
         ${m.is_default ? `<span class="mchip" data-tone="accent">Recommended Default</span>` : `<span class="mchip">${esc(m.role_badge || m.tier)}</span>`}
         ${m.installed ? `<span class="mchip" data-tone="good">Installed</span>` : ""}
       </div>
@@ -1157,20 +1182,40 @@ function renderInspector(s, m, mode) {
 
 function renderStudio(s, mode) {
   const catalog = s.catalog || [];
-  const tailored = catalog.filter((m) => m.group === "recommended" || m.group === "tailored");
-  const extra = catalog.filter((m) => m.group !== "recommended" && m.group !== "tailored");
+  const tailoredAll = catalog.filter((m) => m.group === "recommended" || m.group === "tailored");
+  const extraAll = catalog.filter((m) => m.group !== "recommended" && m.group !== "tailored");
   if (!catalog.length) return "";
+  const cat = store.modelCategory || "all";
+  const matchCat = (m) => cat === "all" || (m.category || "standard") === cat;
+  const tailored = tailoredAll.filter(matchCat);
+  const extra = extraAll.filter(matchCat);
+  const visible = tailored.concat(extra);
+  const catCounts = {
+    all: tailoredAll.length,
+    standard: tailoredAll.filter((m) => (m.category || "standard") === "standard").length,
+    cybersecurity: tailoredAll.filter((m) => m.category === "cybersecurity").length,
+    uncensored: tailoredAll.filter((m) => m.category === "uncensored").length,
+  };
+  const catTabs = `<div class="cat-tabs" role="group" aria-label="Model category">` + [
+    ["all", "All"],
+    ["standard", "Standard"],
+    ["cybersecurity", "Cybersecurity"],
+    ["uncensored", "Uncensored"],
+  ].map(([key, label]) =>
+    `<button type="button" class="ctab" data-cat-filter="${key}" data-cat="${key}" aria-pressed="${cat === key}">${label} <small>${catCounts[key]}</small></button>`
+  ).join("") + `</div>`;
   const activeId = mode === "setup" ? s.preset : (catalog.some((m) => m.id === store.inspectId) ? store.inspectId : s.preset);
-  const activeModel = catalog.find((m) => m.id === activeId) || catalog[0];
+  const activeModel = catalog.find((m) => m.id === activeId) || visible[0] || catalog[0];
   const gpuShort = s.gpu ? (s.gpu.short_name || s.gpu.name) : "your GPU";
   const gpuVram = s.gpu && s.gpu.mem_total ? `${nf1.format(s.gpu.mem_total / 1024)} GiB` : "";
   return `<div class="studio">
     <div>
       <div class="rail-head">
         <h3>Tailored for ${esc(gpuShort)}${gpuVram ? ` · ${gpuVram} · ${esc(s.station.backend)}` : ""}</h3>
-        <small>${tailored.length} options</small>
+        <small>${tailored.length} ${tailored.length === 1 ? "option" : "options"}</small>
       </div>
-      ${renderRailRows(tailored, activeModel.id, mode)}
+      ${catTabs}
+      ${tailored.length ? renderRailRows(tailored, activeModel.id, mode) : `<p class="hint" style="padding:8px 2px">No tailored presets in this category for ${esc(gpuShort)}; check other VRAM tiers below.</p>`}
       ${extra.length ? `<details class="more-models" data-more-models="1"${store.showAllModels ? " open" : ""}>
         <summary>Show ${extra.length} more presets for other VRAM tiers (${extra.map((x) => esc(x.quant_badge || x.id)).join(", ")})</summary>
         ${renderRailRows(extra, activeModel.id, mode)}
@@ -1613,6 +1658,17 @@ document.addEventListener("toggle", (event) => {
   if (event.target && event.target.dataset && event.target.dataset.moreModels) store.showAllModels = !!event.target.open;
 }, true);
 $("modelsPanel").addEventListener("click", (event) => {
+  const catBtn = event.target.closest("[data-cat-filter]");
+  if (catBtn) {
+    store.modelCategory = catBtn.dataset.catFilter;
+    if (store.state) {
+      const cat = store.modelCategory;
+      const list = (store.state.catalog || []).filter((m) => (m.group === "recommended" || m.group === "tailored") && (cat === "all" || (m.category || "standard") === cat));
+      if (list.length && !list.some((m) => m.id === store.inspectId)) store.inspectId = list[0].id;
+      renderModelsPanel(store.state);
+    }
+    return;
+  }
   const gpuBtn = event.target.closest("[data-pick-gpu]");
   if (gpuBtn && !gpuBtn.disabled) { act("/api/gpu/select", { gpu_match: gpuBtn.dataset.pickGpu }); return; }
   const inspectRow = event.target.closest("[data-inspect-model]");
@@ -1627,6 +1683,12 @@ $("modelsPanel").addEventListener("click", (event) => {
   if (actBtn && actBtn.dataset.act === "start") { act("/api/start", { preset: $("preset").value }); return; }
 });
 $("hero").addEventListener("click", (event) => {
+  const catBtn = event.target.closest("[data-cat-filter]");
+  if (catBtn) {
+    store.modelCategory = catBtn.dataset.catFilter;
+    if (store.state) renderNotice(store.state);
+    return;
+  }
   const gpuBtn = event.target.closest("[data-pick-gpu]");
   if (gpuBtn && !gpuBtn.disabled) { act("/api/gpu/select", { gpu_match: gpuBtn.dataset.pickGpu }); return; }
   const card = event.target.closest("[data-pick-model]");
@@ -1762,9 +1824,15 @@ function updateSettings() {
   const ctxVal = chosenContext();
   const effCtx = ctxVal && ctxVal > 0 ? ctxVal : settingsData.preset_context;
   const kvChoice = $("kvCache").value === "auto" ? settingsData.preset_kv : $("kvCache").value;
-  const bptTarget = { "f16/f16": 32768, "q8_0/q8_0": 17600, "q8_0/q4_0": 13600, "q4_0/q4_0": 9600 }[kvChoice] || 13600;
+  const bptTarget = {
+    "f16/f16": 32768, "q8_0/q8_0": 17600, "f8_e4m3/f8_e4m3": 16384,
+    "q8_0/q4_0": 13600, "q4_0/q4_0": 9600, "iq4_nl/iq4_nl": 9216,
+  }[kvChoice] || 13600;
   const bptDraft = settingsData.preset_has_dflash2
-    ? ({ "f16/f16": 8200, "q8_0/q8_0": 6800, "q8_0/q4_0": 5400, "q4_0/q4_0": 3300 }[kvChoice] || 5400)
+    ? ({
+      "f16/f16": 8200, "q8_0/q8_0": 6800, "f8_e4m3/f8_e4m3": 6400,
+      "q8_0/q4_0": 5400, "q4_0/q4_0": 3300, "iq4_nl/iq4_nl": 400,
+    }[kvChoice] ?? 5400)
     : 0;
   const kvGib = (effCtx * (bptTarget + bptDraft)) / (1024 ** 3);
   const slotScratch = Math.max(0, (Number($("slots").value) || 1) - 1) * 0.35;

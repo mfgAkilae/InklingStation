@@ -1,6 +1,6 @@
 # Checkpoints & Pinned Artifacts — Inkling 2 Mini
 
-All filenames, Hugging Face commit revisions, and exact byte sizes were verified on **2026-12-01** against the GitHub and Hugging Face APIs.
+All filenames, Hugging Face commit revisions, and exact byte sizes were verified on **2026-12-02** against the GitHub and Hugging Face APIs (and GGUF v3 binary headers).
 Model weights and `llama.cpp` binaries are not committed to Git. Launch Inkling Station (or run `Inkling-Station --setup`) to choose a GPU-tailored model before downloading; `provision.py` automatically records every downloaded file in `models/download-provenance.json`.
 
 ## Runtime (`ggml-org/llama.cpp`)
@@ -49,6 +49,21 @@ Revision: **`8078d149286eec7193795413b9e0643da6d11fa1`**
 | `Mainline_Support/Inkling-2-Mini-UD-Q2_K_XL.gguf_file` | `Inkling-2-Mini-UD-Q2_K_XL.gguf` | 9.14 GB | **12 GB Default / 16 GB 128K** (`q2xl-dflash2-12g`) |
 | `Mainline_Support/Inkling-2-Mini-UD-IQ2_XXS.gguf_file` | `Inkling-2-Mini-UD-IQ2_XXS.gguf` | 8.49 GB | **Smallest 12 GB / 16 GB Vision** (`iq2-128k-dflash2`) |
 | `mmproj-F16.gguf` | `mmproj-F16.gguf` | 639 MB | Optional multimodal vision projector (`--vision`) |
+
+## Verified Cybersecurity & Uncensored Community Models (Apache-2.0)
+
+Every community checkpoint below was verified via its GGUF v3 binary header (`general.architecture=inkling2_loop`, `context_length=1048576`, `vocab=200058`) so it works natively with stock `llama.cpp b12905` and `DFlash2` speculative decoding:
+
+| Category | Hugging Face repo | Revision | Filename | Exact size | Presets |
+|---|---|---|---|---:|---|
+| **Cybersecurity** | [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) | `927509d8d084d9fd5db8fea347e66c67635c8ce5` | `Inkling-2-Mini-Cyber-IQ4_NL.gguf` | 17.63 GB | **24–32 GB Cybersecurity** (`cyber-iq4nl-32g`, surgical 0.0065% edit on 20 attention tensors) |
+| **Cybersecurity** | [`Saiko016/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/Saiko016/Inkling-2-Mini-Cyber-GGUF) | `58d09292184760210236ac121fa324e0f698f1b7` | `inkling-cyber-UD-IQ3_XXS.gguf` | 11.61 GB | **16 GB Cybersecurity** (`cyber-iq3-16g`, 64K + DFlash2 Q4) |
+| **Cybersecurity** | [`Saiko016/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/Saiko016/Inkling-2-Mini-Cyber-GGUF) | `58d09292184760210236ac121fa324e0f698f1b7` | `inkling-cyber-UD-Q2_K_XL.gguf` | 9.07 GB | **12 GB Cybersecurity** (`cyber-q2xl-12g`, 64–128K + DFlash2 Q4) |
+| **Uncensored · Fast Think** | [`nokeepai/Inkling-2-Mini-Unbound-GGUF`](https://huggingface.co/nokeepai/Inkling-2-Mini-Unbound-GGUF) | `6b0dba38f61bee699689542ec2a9a82750f04341` | `Inkling-2-Mini-Unbound-v3.1-Q4_K_M.gguf` | 17.78 GB | **24–32 GB Unbound v3.1** (`unbound-q4km-32g`, abliterated + Prime anti-overthink) |
+| **Uncensored · Fast Think** | [`nokeepai/Inkling-2-Mini-Unbound-GGUF`](https://huggingface.co/nokeepai/Inkling-2-Mini-Unbound-GGUF) | `6b0dba38f61bee699689542ec2a9a82750f04341` | `Inkling-2-Mini-Unbound-v3.1-IQ3_M.gguf` | 13.26 GB | **16 GB Unbound v3.1** (`unbound-iq3m-16g`, Prime anti-overthink + ngram-mod) |
+| **Uncensored** | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | `08c8d66f208fc48bb0d801cd5374e38fc691cfd3` | `Inkling-2-Mini-Uncensored-AD-Q4_K.gguf` | 16.53 GB | **24–32 GB Uncensored** (`uncensored-q4k-32g`, compact Adaptive-Dynamic 4-bit) |
+| **Uncensored** | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | `08c8d66f208fc48bb0d801cd5374e38fc691cfd3` | `Inkling-2-Mini-Uncensored-AD-IQ3_XXS.gguf` | 12.66 GB | **16 GB Uncensored** (`uncensored-iq3-16g`, 48K + DFlash2 Q4) |
+| **Uncensored** | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | `08c8d66f208fc48bb0d801cd5374e38fc691cfd3` | `Inkling-2-Mini-Uncensored-AD-IQ2_M.gguf` | 8.67 GB | **12 GB Uncensored** (`uncensored-iq2-12g`, 64–128K + DFlash2 Q4) |
 
 ## Speculative Decoding Drafters
 
