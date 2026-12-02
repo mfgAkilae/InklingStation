@@ -30,6 +30,9 @@ KV_CACHE_CHOICES: tuple[str, ...] = (
     "auto",
     "q8_0/q4_0",
     "f8_e4m3/f8_e4m3",
+    "f8_e4m3/nvfp4",
+    "nvfp4/nvfp4",
+    "q8_0/nvfp4",
     "q4_0/q4_0",
     "iq4_nl/iq4_nl",
     "q8_0/q8_0",
@@ -46,11 +49,15 @@ ANY_HOST = "0.0.0.0"
 KEY_FILE = "api-key"
 API_KEY_PATTERN = re.compile(r"[A-Za-z0-9._~+/=-]{8,128}")
 
-LLAMA_CPP_TAG = "b12905"
+LLAMA_CPP_TAG = "b12910"
 LLAMA_CPP_WIN_VULKAN_ASSET = f"llama-{LLAMA_CPP_TAG}-bin-win-vulkan-x64.zip"
 LLAMA_CPP_LINUX_VULKAN_ASSET = f"llama-{LLAMA_CPP_TAG}-bin-ubuntu-vulkan-x64.tar.gz"
 LLAMA_CPP_WIN_CUDA_ASSET = f"llama-{LLAMA_CPP_TAG}-bin-win-cuda-13.5-x64.zip"
 LLAMA_CPP_WIN_CUDART_ASSET = "cudart-llama-bin-win-cuda-13.5-x64.zip"
+LLAMA_CPP_WIN_CUDA_NVFP4_ASSET = f"llama-{LLAMA_CPP_TAG}-nvfp4kv-bin-win-cuda-13.5-x64.zip"
+LLAMA_CPP_WIN_CUDA_NVFP4_URL = (
+    f"https://github.com/mfgAkilae/InklingStation/releases/download/v0.11.0/{LLAMA_CPP_WIN_CUDA_NVFP4_ASSET}"
+)
 LLAMA_CPP_LINUX_CUDA_ASSET = f"llama-{LLAMA_CPP_TAG}-bin-ubuntu-cuda-13.5-x64.tar.gz"
 LLAMA_CPP_LINUX_CUDART_ASSET = f"cudart-llama-{LLAMA_CPP_TAG}-bin-ubuntu-cuda-13.5-x64.tar.gz"
 
@@ -282,22 +289,29 @@ KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
     ("q8_0", "q8_0"): 17_600,
     ("f8_e4m3", "f8_e4m3"): 16_384,
     ("q8_0", "q4_0"): 13_600,
+    ("q8_0", "nvfp4"): 13_600,
+    ("f8_e4m3", "nvfp4"): 13_000,
     ("q4_0", "q4_0"): 9_600,
+    ("nvfp4", "nvfp4"): 9_600,
     ("iq4_nl", "iq4_nl"): 9_216,
 }
 
 # DFlash2 + FlashAttention MMA compute-scratch scaling per token.
-# Live RTX 5090 measurements on llama.cpp b12905:
-#   f8_e4m3/f8_e4m3 @ 262K -> 4.12 GiB KV + 1.91 GiB FA compute (~22,800 B/tok effective)
-#   q8_0/q4_0       @ 262K -> 4.64 GiB effective (~19,000 B/tok)
-#   q4_0/q4_0       @ 524K -> 6.29 GiB effective (~12,900 B/tok)
+# Live RTX 5090 measurements on llama.cpp b12910 (CUDA 13.5.37 + NVFP4 KV patch):
+#   f8_e4m3/f8_e4m3 @ 262K -> 24.5 GiB delta, 202.4 tok/s 4K tools (KLD 0.0111)
+#   f8_e4m3/nvfp4   @ 262K -> 23.6 GiB delta, 255.4 tok/s short (KLD 0.0127, beats q8_0/q4_0)
+#   nvfp4/nvfp4     @ 262K -> 22.6 GiB delta, 203.6 tok/s 4K tools (96.2% top-1 FP16 match)
+#   nvfp4/nvfp4     @ 524K -> 26.7 GiB delta, 234.7 tok/s 4K plain / 200.2 tok/s 4K tools
 #   iq4_nl/iq4_nl   @ 524K -> 4.57 GiB KV + 0.16 GiB vec-FA compute (~9,600 B/tok; saves ~3.1 GiB vs q4_0)
 DFLASH2_KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
     ("f16", "f16"): 8_200,
     ("q8_0", "q8_0"): 6_800,
     ("f8_e4m3", "f8_e4m3"): 6_400,
     ("q8_0", "q4_0"): 5_400,
+    ("q8_0", "nvfp4"): 5_400,
+    ("f8_e4m3", "nvfp4"): 4_850,
     ("q4_0", "q4_0"): 3_300,
+    ("nvfp4", "nvfp4"): 3_300,
     ("iq4_nl", "iq4_nl"): 400,
 }
 

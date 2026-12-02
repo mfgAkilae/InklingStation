@@ -31,6 +31,8 @@ from .config import (
     LLAMA_CPP_LINUX_VULKAN_ASSET,
     LLAMA_CPP_TAG,
     LLAMA_CPP_WIN_CUDA_ASSET,
+    LLAMA_CPP_WIN_CUDA_NVFP4_ASSET,
+    LLAMA_CPP_WIN_CUDA_NVFP4_URL,
     LLAMA_CPP_WIN_CUDART_ASSET,
     LLAMA_CPP_WIN_VULKAN_ASSET,
     PRESETS,
@@ -49,10 +51,12 @@ def hf_resolve_url(repo: str, rev: str, remote_path: str) -> str:
     return f"https://huggingface.co/{repo}/resolve/{rev}/{remote_path}?download=true"
 
 
-def llama_release_assets(backend: str, tag: str = LLAMA_CPP_TAG) -> list[tuple[str, str]]:
+def llama_release_assets(backend: str, tag: str = LLAMA_CPP_TAG, *, prefer_nvfp4_kv: bool = True) -> list[tuple[str, str]]:
     """Return [(url, asset_name), ...] for the selected backend and OS."""
     base = f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}"
     if backend == "cuda":
+        if os.name == "nt" and prefer_nvfp4_kv and tag == LLAMA_CPP_TAG:
+            return [(LLAMA_CPP_WIN_CUDA_NVFP4_URL, LLAMA_CPP_WIN_CUDA_NVFP4_ASSET)]
         assets = (
             [LLAMA_CPP_WIN_CUDA_ASSET, LLAMA_CPP_WIN_CUDART_ASSET]
             if os.name == "nt"
@@ -269,15 +273,35 @@ def install_llama_cpp(
     target_dir = backend_bin_dir(config, backend)
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    for url, asset in assets:
-        archive = bin_dir / asset
-        if progress:
-            progress(f"=== Downloading llama.cpp {LLAMA_CPP_TAG} ({asset})")
-        download_file(url, archive, progress=progress, on_bytes=on_bytes, cancel_event=cancel_event, label=asset)
-        if progress:
-            progress(f"--- Extracting {asset} to {target_dir}")
-        _extract_archive(archive, target_dir)
-        archive.unlink(missing_ok=True)
+    try:
+        for url, asset in assets:
+            archive = bin_dir / asset
+            if progress:
+                progress(f"=== Downloading llama.cpp {LLAMA_CPP_TAG} ({asset})")
+            download_file(url, archive, progress=progress, on_bytes=on_bytes, cancel_event=cancel_event, label=asset)
+            if progress:
+                progress(f"--- Extracting {asset} to {target_dir}")
+            _extract_archive(archive, target_dir)
+            archive.unlink(missing_ok=True)
+    except DownloadCancelled:
+        raise
+    except Exception as exc:
+        # If the patched Windows CUDA 13.5 NVFP4-KV bundle is unavailable, fall back cleanly to upstream b12910 CUDA 13.5.
+        if backend == "cuda" and os.name == "nt" and assets and assets[0][1] == LLAMA_CPP_WIN_CUDA_NVFP4_ASSET:
+            if progress:
+                progress(f"WARNING: Custom NVFP4-KV CUDA 13.5 bundle unavailable ({exc}); falling back to stock llama.cpp {LLAMA_CPP_TAG} CUDA 13.5.")
+            fallback_assets = llama_release_assets(backend, LLAMA_CPP_TAG, prefer_nvfp4_kv=False)
+            for url, asset in fallback_assets:
+                archive = bin_dir / asset
+                if progress:
+                    progress(f"=== Downloading llama.cpp {LLAMA_CPP_TAG} ({asset})")
+                download_file(url, archive, progress=progress, on_bytes=on_bytes, cancel_event=cancel_event, label=asset)
+                if progress:
+                    progress(f"--- Extracting {asset} to {target_dir}")
+                _extract_archive(archive, target_dir)
+                archive.unlink(missing_ok=True)
+        else:
+            raise
 
     exe = "llama-server.exe" if os.name == "nt" else "llama-server"
     found = [p for p in [target_dir / exe, *target_dir.rglob(exe)] if p.is_file()]

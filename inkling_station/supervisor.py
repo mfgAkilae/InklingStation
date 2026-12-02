@@ -232,6 +232,44 @@ def resolve_ggml_device(server_bin: Path, card: dict | None, backend: str) -> st
     return match_ggml_device(devices, card["name"], backend)
 
 
+_KV_SUPPORT_CACHE: dict[tuple[str, float, str], bool] = {}
+
+
+def server_supports_kv_type(server_bin: Path, kv_type: str, backend: str = "cuda") -> bool:
+    """Check whether `llama-server --help` advertises `kv_type` (e.g. 'nvfp4') for --cache-type-k."""
+    if kv_type in ("f16", "f32", "bf16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl", "f8_e4m3"):
+        return True
+    if not server_bin.is_file():
+        return False
+    try:
+        mtime = server_bin.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    cache_key = (str(server_bin), mtime, kv_type)
+    cached = _KV_SUPPORT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    env = dict(os.environ)
+    if backend == "cuda" and sys.platform != "win32":
+        lib_dir = str(server_bin.parent)
+        env["LD_LIBRARY_PATH"] = f"{lib_dir}:{env['LD_LIBRARY_PATH']}" if env.get("LD_LIBRARY_PATH") else lib_dir
+    elif backend == "vulkan" and sys.platform == "win32":
+        env.setdefault("VK_LOADER_LAYERS_DISABLE", "~implicit~")
+    try:
+        res = subprocess.run(
+            [str(server_bin), "--help"],
+            capture_output=True, text=True, timeout=8, creationflags=NO_WINDOW, env=env,
+        )
+        text = (res.stdout or "") + "\n" + (res.stderr or "")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    m = re.search(r"--cache-type-k\b[^\n]*\n(?:[ \t]+[^\n]*\n){0,4}", text)
+    block = m.group(0) if m else text
+    supported = re.search(rf"\b{re.escape(kv_type)}\b", block) is not None
+    _KV_SUPPORT_CACHE[cache_key] = supported
+    return supported
+
+
 def build_command(
     config: Config,
     server_bin: Path,
@@ -747,6 +785,14 @@ class Supervisor:
         clients.write_key_file(self.config.key_file_path, self.config.api_key)
 
         server_bin = Path(install["llama_server"])
+        if "nvfp4" in (chosen_k, chosen_v) and not server_supports_kv_type(server_bin, "nvfp4", backend=backend):
+            orig_pair = f"{chosen_k}/{chosen_v}"
+            chosen_k = "q4_0" if chosen_k == "nvfp4" else chosen_k
+            chosen_v = "q4_0" if chosen_v == "nvfp4" else chosen_v
+            self.warnings.append(
+                f"Active llama-server ({backend}) does not support NVFP4 KV cache ({orig_pair}); "
+                f"falling back to {chosen_k}/{chosen_v}. Use the Windows CUDA 13.5 NVFP4 build or apply patches/llamacpp-b12910-nvfp4-kv.patch."
+            )
         device_id = resolve_ggml_device(server_bin, card, backend)
         cmd, env = build_command(
             self.config,

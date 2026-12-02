@@ -2,7 +2,7 @@
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/mfgakilae)
 
-One executable file that installs, configures, and runs **[`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini)** (26.4B Looped MoE, 3.4B physical / 5.4B effective active parameters) locally on **`llama.cpp` (`b12905`)** with stacked speculative decoding (**`ngram-mod` + DFlash2 / DSpark**) — **no Python, no WSL2, no Docker, and no admin/root rights required** on either Windows or Linux.
+One executable file that installs, configures, and runs **[`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini)** (26.4B Looped MoE, 3.4B physical / 5.4B effective active parameters) locally on **`llama.cpp` (`b12910`, CUDA 13.5 + custom NVFP4 KV cache)** with stacked speculative decoding (**`ngram-mod` + DFlash2 / DSpark**) — **no Python, no WSL2, no Docker, and no admin/root rights required** on either Windows or Linux.
 
 Built with the same live dashboard and single-file executable workflow as [`mfgAkilae/QwenStation`](https://github.com/mfgAkilae/QwenStation), with **automatic startup GPU detection** and a **pre-download GPU-tailored model picker** across:
 
@@ -15,11 +15,11 @@ Built with the same live dashboard and single-file executable workflow as [`mfgA
 
 ## Install on Windows
 
-1. Download **`Inkling-Station-Setup-0.10.1.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
+1. Download **`Inkling-Station-Setup-0.11.0.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
    - SmartScreen warns because the executable is unsigned: click **More info**, then **Run anyway**.
 2. On startup, Inkling Station discovers every GPU in your machine, automatically selects the relevant discrete GPU, and opens the setup window **before downloading anything**.
 3. Pick from the **GPU-tailored models** presented directly in the Model Studio — filterable by **Standard**, **Cybersecurity**, and **Uncensored** (keeping the recommended default or switching to Max Quality, Balanced 4-Bit, Cyber IQ4_NL/IQ3, Unbound v3.1 Anti-Overthink, AtomicChat Uncensored, DSpark A/B, or Compact / 128K), choose your model folder (defaults to `<largest-local-drive>:\InklingStation\models`), and click **Download & set up**:
-   - Downloads pinned `llama.cpp b12905` (CUDA 13.5 + `cudart` for NVIDIA, or Vulkan for AMD).
+   - Downloads pinned `llama.cpp b12910` (custom CUDA 13.5.37 + NVFP4 KV cache bundle for Windows NVIDIA, or upstream `b12910` CUDA 13.5 / Vulkan).
    - Downloads your chosen mainline GGUF target + speculative drafter with resumable byte-exact verification.
    - Installs the app into `%LOCALAPPDATA%\Programs\Inkling Station` with Start Menu & Desktop shortcuts and an Add/Remove Programs uninstall entry (an existing installation updates automatically without a click).
 
@@ -31,12 +31,12 @@ Inkling-Station.exe --uninstall
 
 ## Install on Linux
 
-1. Download **`Inkling-Station-0.10.1-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
+1. Download **`Inkling-Station-0.11.0-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
 2. Make it executable and start it:
 
 ```sh
-chmod +x Inkling-Station-0.10.1-x86_64.AppImage
-./Inkling-Station-0.10.1-x86_64.AppImage
+chmod +x Inkling-Station-0.11.0-x86_64.AppImage
+./Inkling-Station-0.11.0-x86_64.AppImage
 ```
 
 On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup` (or pass `--preset <id>` after checking `--list-presets`).
@@ -111,11 +111,22 @@ Just like Qwen Station, the live dashboard includes a dedicated **Specialized mo
 
 ---
 
-## Settings, 1M Context, FP8 / IQ4_NL KV Cache & Subagents
+## Settings, 1M Context, Native NVFP4 / FP8 KV Cache & Subagents
 
 Click **Settings** in the dashboard header to configure every runtime option without editing config files:
 
-- **Context Size (up to 1,048,576 · 1M native) & FP8 / Non-Linear 4-Bit KV Cache:** Inkling 2 Mini and DFlash2 natively support up to **1M tokens** (NoPE global attention + SWA-1024). Choose preset default, 32K–1M, or a custom token count with live KV VRAM estimates, and pick between `q8_0/q4_0`, **true FP8 (`f8_e4m3/f8_e4m3`)** (automatically using `q8_0/q8_0` for DFlash2 since `dflash` does not support FP8), fast `q4_0/q4_0` (512K on 32 GB at full CUDA MMA speed), and **non-linear 4-bit `iq4_nl/iq4_nl`** (minimal compute scratch — fits up to 768K on 32 GB with NVFP4).
+- **Context Size (up to 1,048,576 · 1M native) & Native NVFP4 / FP8 KV Cache:** Inkling 2 Mini and DFlash2 natively support up to **1M tokens** (NoPE global attention + SWA-1024). Choose preset default, 32K–1M, or a custom token count with live KV VRAM estimates, and pick between **`nvfp4/nvfp4`** (custom CUDA 13.5.37 patch in [`patches/llamacpp-b12910-nvfp4-kv.patch`](patches/llamacpp-b12910-nvfp4-kv.patch) using native Blackwell FP4 E2M1 + UE4M3 microscaled 16-element sub-blocks and MSE-optimal scales — **200+ tok/s at 512K** on RTX 5090 with **96.2% FP16 top-1 agreement**), **`f8_e4m3/nvfp4`** (FP8 K + NVFP4 V — lower KLD and less VRAM than `q8_0/q4_0`), **`q8_0/nvfp4`**, true FP8 (`f8_e4m3/f8_e4m3`), `q8_0/q4_0`, `q4_0/q4_0`, and `iq4_nl/iq4_nl`. On builds without the NVFP4 KV patch (e.g. Vulkan or stock Linux `b12910`), Inkling Station automatically falls back `nvfp4` to `q4_0` with a clear warning.
+
+### Measured RTX 5090 KV Cache Comparison (`llama.cpp b12910`, CUDA 13.5.37, `Inkling-2-Mini-NVFP4` + `DFlash2 Q8`)
+
+| KV Cache | Context | VRAM Delta | 4K Plain Decode | 4K Tools Decode | Prefill | Mean KLD vs FP16 | Top-1 Match |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`nvfp4/nvfp4`** *(MSE UE4M3)* | 262K | **22.1 GiB** | **232.7 tok/s** | **203.6 tok/s** | 4,562 tok/s | 0.0167 | **96.21%** |
+| **`nvfp4/nvfp4`** *(MSE UE4M3)* | **524K** | **26.1 GiB** | **234.7 tok/s** | **200.2 tok/s** | 4,642 tok/s | 0.0167 | **96.21%** |
+| **`f8_e4m3/nvfp4`** *(MSE UE4M3)* | 262K | **23.0 GiB** | 223.1 tok/s | 188.6 tok/s | **4,656 tok/s** | **0.0127** | 96.08% |
+| `f8_e4m3/f8_e4m3` | 262K | 23.9 GiB | 232.9 tok/s | 202.4 tok/s | 4,697 tok/s | 0.0111 | 96.47% |
+| `q8_0/q4_0` | 262K | 23.1 GiB | 198.6 tok/s | 198.1 tok/s | 4,408 tok/s | 0.0130 | 95.56% |
+| `q4_0/q4_0` | 262K | 22.1 GiB | 251.9 tok/s | 193.8 tok/s | 4,485 tok/s | 0.0158 | 95.82% |
 - **Parallel Slots & Subagents (`Main session first`):** Run 1–4 concurrent requests sharing a unified KV cache pool (`--kv-unified`). With 2+ slots and **Subagents** enabled, Inkling Station exposes `inkling-2-mini-subagent` from the same loaded weights (zero extra VRAM) and registers it across your selected coding agents with a bounded subagent context window.
 - **Faster Reasoning & Speculative Decoding:** Defaults to **probabilistic** speculative draft sampling (`--spec-draft-sampling probabilistic` — lossless rejection sampling at target temperature for faster high-entropy reasoning), quantized draft KV (`--spec-draft-type-k/v`), minimal sampler chain (`--samplers top_k;top_p;temperature`), configurable draft tokens, default reasoning effort (`none`..`max`), host-RAM prefix cache (`0–128 GiB`), and Vision toggle.
 - **API & Coding Agents:** Bind to `127.0.0.1`, `0.0.0.0`, or a specific local IPv4 address; generate Bearer API keys (`--api-key-file`); and toggle automatic registration for **T3 Code**, **OpenCode**, **Pi**, **DeepSeek Harness**, and **Copilot (VS Code)**.

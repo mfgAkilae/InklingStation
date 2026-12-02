@@ -643,12 +643,15 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
         </div>
 
         <div class="row" data-key="kv_cache">
-          <div><label for="kvCache">KV cache (target + drafter)</label><small><code>q8_0/q4_0</code> balances precision and speed. <code>f8_e4m3/f8_e4m3</code> enables true FP8 E4M3 KV on Inkling 2 Mini (fast prefill &amp; tool reasoning; DFlash2 auto-uses <code>q8_0/q8_0</code>). <code>q4_0/q4_0</code> keeps full CUDA MMA speed for 512K. <code>iq4_nl/iq4_nl</code> uses non-linear 4-bit quantization (closest to NVFP4 KV) with minimal compute scratch to unlock up to 768K on 32 GB (slower vec FlashAttention than <code>q4_0</code>).</small></div>
+          <div><label for="kvCache">KV cache (target + drafter)</label><small><code>nvfp4/nvfp4</code> uses native Blackwell FP4 E2M1 + UE4M3 microscaled KV with MSE-optimal scales (full 512K @ 200+ tok/s on RTX 5090, 96.2% FP16 top-1 match, CUDA 13.5 NVFP4 build). <code>f8_e4m3/nvfp4</code> pairs FP8 K with NVFP4 V (lower KLD &amp; less VRAM than <code>q8_0/q4_0</code>). <code>f8_e4m3/f8_e4m3</code> uses pure FP8 KV (DFlash2 auto-maps FP8 to <code>q8_0</code>). <code>q8_0/q4_0</code> and <code>q4_0/q4_0</code> work on every backend.</small></div>
           <select id="kvCache">
             <option value="auto">Preset default</option>
             <option value="q8_0/q4_0">Q8_0 / Q4_0 (balanced)</option>
             <option value="f8_e4m3/f8_e4m3">F8_E4M3 / F8_E4M3 (FP8 KV)</option>
-            <option value="q4_0/q4_0">Q4_0 / Q4_0 (fast 4-bit · 512K)</option>
+            <option value="f8_e4m3/nvfp4">F8_E4M3 / NVFP4 (FP8 K + FP4 V · beats Q8/Q4)</option>
+            <option value="nvfp4/nvfp4">NVFP4 / NVFP4 (Blackwell FP4 KV · 512K)</option>
+            <option value="q8_0/nvfp4">Q8_0 / NVFP4 (Q8 K + FP4 V)</option>
+            <option value="q4_0/q4_0">Q4_0 / Q4_0 (universal 4-bit · 512K)</option>
             <option value="iq4_nl/iq4_nl">IQ4_NL / IQ4_NL (non-linear 4-bit · max ctx)</option>
             <option value="q8_0/q8_0">Q8_0 / Q8_0 (higher precision)</option>
             <option value="f16/f16">F16 / F16 (unquantized)</option>
@@ -2008,12 +2011,14 @@ function updateSettings() {
   const kvChoice = $("kvCache").value === "auto" ? settingsData.preset_kv : $("kvCache").value;
   const bptTarget = {
     "f16/f16": 32768, "q8_0/q8_0": 17600, "f8_e4m3/f8_e4m3": 16384,
-    "q8_0/q4_0": 13600, "q4_0/q4_0": 9600, "iq4_nl/iq4_nl": 9216,
+    "q8_0/q4_0": 13600, "q8_0/nvfp4": 13600, "f8_e4m3/nvfp4": 13000,
+    "q4_0/q4_0": 9600, "nvfp4/nvfp4": 9600, "iq4_nl/iq4_nl": 9216,
   }[kvChoice] || 13600;
   const bptDraft = settingsData.preset_has_dflash2
     ? ({
       "f16/f16": 8200, "q8_0/q8_0": 6800, "f8_e4m3/f8_e4m3": 6400,
-      "q8_0/q4_0": 5400, "q4_0/q4_0": 3300, "iq4_nl/iq4_nl": 400,
+      "q8_0/q4_0": 5400, "q8_0/nvfp4": 5400, "f8_e4m3/nvfp4": 4850,
+      "q4_0/q4_0": 3300, "nvfp4/nvfp4": 3300, "iq4_nl/iq4_nl": 400,
     }[kvChoice] ?? 5400)
     : 0;
   const kvGib = (effCtx * (bptTarget + bptDraft)) / (1024 ** 3);

@@ -13,6 +13,7 @@ from inkling_station.config import (
     LLAMA_CPP_LINUX_CUDA_ASSET,
     LLAMA_CPP_LINUX_CUDART_ASSET,
     LLAMA_CPP_WIN_CUDA_ASSET,
+    LLAMA_CPP_WIN_CUDA_NVFP4_ASSET,
     LLAMA_CPP_WIN_CUDART_ASSET,
     MAINLINE_TARGET_REPOS,
     PRESETS,
@@ -232,7 +233,9 @@ class CommandBuilderAndAssetsTests(unittest.TestCase):
     def test_cuda_release_assets_include_cudart_bundle(self) -> None:
         assets = [name for _, name in llama_release_assets("cuda")]
         if os.name == "nt":
-            self.assertEqual(assets, [LLAMA_CPP_WIN_CUDA_ASSET, LLAMA_CPP_WIN_CUDART_ASSET])
+            self.assertEqual(assets, [LLAMA_CPP_WIN_CUDA_NVFP4_ASSET])
+            stock = [name for _, name in llama_release_assets("cuda", prefer_nvfp4_kv=False)]
+            self.assertEqual(stock, [LLAMA_CPP_WIN_CUDA_ASSET, LLAMA_CPP_WIN_CUDART_ASSET])
         else:
             self.assertEqual(assets, [LLAMA_CPP_LINUX_CUDA_ASSET, LLAMA_CPP_LINUX_CUDART_ASSET])
 

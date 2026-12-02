@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 import urllib.request
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from inkling_station.config import (
     compute_subagent_context,
     fit_context,
 )
-from inkling_station.supervisor import build_command
+from inkling_station.supervisor import build_command, server_supports_kv_type
 
 
 class SettingsAndSubagentTests(unittest.TestCase):
@@ -138,6 +139,65 @@ class SettingsAndSubagentTests(unittest.TestCase):
         self.assertEqual(cmd_iq4[cmd_iq4.index("--cache-type-v") + 1], "iq4_nl")
         self.assertEqual(cmd_iq4[cmd_iq4.index("--spec-draft-type-k") + 1], "q4_0")
         self.assertEqual(cmd_iq4[cmd_iq4.index("--spec-draft-type-v") + 1], "q4_0")
+
+    def test_nvfp4_kv_cache_choices_fit_and_draft_mapping(self) -> None:
+        cfg = Config(mock=True, preset="nvfp4-dflash2-32g", backend="cuda")
+        cur = settings.values(cfg)
+        for kv_choice in ("nvfp4/nvfp4", "f8_e4m3/nvfp4", "q8_0/nvfp4"):
+            merged, err, field = settings.validate(cfg, cur, {"kv_cache": kv_choice})
+            self.assertEqual(err, "", kv_choice)
+            self.assertEqual(field, "", kv_choice)
+            self.assertEqual(merged["kv_cache"], kv_choice)
+
+        # nvfp4/nvfp4 fits full 512K (524,288) on a 32 GB GPU with ~28.5 GiB free
+        fit_512k = fit_context(
+            28_500,
+            "nvfp4-dflash2-32g",
+            max_context=524_288,
+            kv_override=("nvfp4", "nvfp4"),
+            os_headroom_gib=0.85,
+        )
+        self.assertIsNotNone(fit_512k)
+        assert fit_512k is not None
+        self.assertEqual(fit_512k["context"], 524_288)
+        self.assertEqual((fit_512k["kv_k"], fit_512k["kv_v"]), ("nvfp4", "nvfp4"))
+
+        # DFlash2 supports nvfp4 natively -> nvfp4/nvfp4 stays nvfp4/nvfp4 on draft
+        cmd_nvfp4, _ = build_command(
+            cfg, Path("/bin/llama-server"), "nvfp4-dflash2-32g", 524_288, "nvfp4", "nvfp4", backend="cuda"
+        )
+        self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--cache-type-k") + 1], "nvfp4")
+        self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--cache-type-v") + 1], "nvfp4")
+        self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--spec-draft-type-k") + 1], "nvfp4")
+        self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--spec-draft-type-v") + 1], "nvfp4")
+
+        # f8_e4m3/nvfp4 auto-maps f8_e4m3 -> q8_0 on DFlash2 while keeping nvfp4 for V
+        cmd_f8_nvfp4, _ = build_command(
+            cfg, Path("/bin/llama-server"), "nvfp4-dflash2-32g", 262_144, "f8_e4m3", "nvfp4", backend="cuda"
+        )
+        self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--cache-type-k") + 1], "f8_e4m3")
+        self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--cache-type-v") + 1], "nvfp4")
+        self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--spec-draft-type-k") + 1], "q8_0")
+        self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--spec-draft-type-v") + 1], "nvfp4")
+
+        # Runtime binary capability probe cleanly distinguishes patched vs stock llama-server
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "llama-server"
+            fake_bin.write_text("stub", encoding="utf-8")
+            with mock.patch("inkling_station.supervisor.subprocess.run") as run_mock:
+                run_mock.return_value = mock.Mock(
+                    stdout="-ctk, --cache-type-k TYPE\n  allowed values: f32, f16, bf16, f8_e4m3, q8_0, q4_0, iq4_nl, nvfp4\n",
+                    stderr="",
+                )
+                self.assertTrue(server_supports_kv_type(fake_bin, "nvfp4"))
+            with mock.patch("inkling_station.supervisor._KV_SUPPORT_CACHE", {}), mock.patch(
+                "inkling_station.supervisor.subprocess.run"
+            ) as run_mock:
+                run_mock.return_value = mock.Mock(
+                    stdout="-ctk, --cache-type-k TYPE\n  allowed values: f32, f16, bf16, f8_e4m3, q8_0, q4_0, iq4_nl\n",
+                    stderr="",
+                )
+                self.assertFalse(server_supports_kv_type(fake_bin, "nvfp4"))
 
     def test_compute_subagent_context_scales_cleanly(self) -> None:
         self.assertEqual(compute_subagent_context(262_144, 1, True), (0, False))

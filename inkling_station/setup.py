@@ -46,8 +46,13 @@ def uninstall_message(config: Config) -> str:
 
 
 def _backend_label(backend: str) -> str:
+    cuda_label = (
+        f"llama.cpp {LLAMA_CPP_TAG} (CUDA 13.5 + NVFP4 KV)"
+        if os.name == "nt"
+        else f"llama.cpp {LLAMA_CPP_TAG} (CUDA 13.5 + cudart)"
+    )
     return {
-        "cuda": f"llama.cpp {LLAMA_CPP_TAG} (CUDA 13.5 + cudart)",
+        "cuda": cuda_label,
         "vulkan": f"llama.cpp {LLAMA_CPP_TAG} (Vulkan)",
         "rocm": f"llama.cpp {LLAMA_CPP_TAG} (ROCm gfx1030)",
     }.get(backend, f"llama.cpp {LLAMA_CPP_TAG} ({backend})")

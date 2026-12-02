@@ -1,0 +1,969 @@
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 7b9db42..1aee3c5 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -287,6 +287,7 @@ const std::vector<ggml_type> kv_cache_types = {
+     GGML_TYPE_Q4_0,
+     GGML_TYPE_Q4_1,
+     GGML_TYPE_IQ4_NL,
++    GGML_TYPE_NVFP4,
+     GGML_TYPE_Q5_0,
+     GGML_TYPE_Q5_1,
+ };
+diff --git a/ggml/cmake/common.cmake b/ggml/cmake/common.cmake
+index 39c1fbb..2b0b05a 100644
+--- a/ggml/cmake/common.cmake
++++ b/ggml/cmake/common.cmake
+@@ -58,7 +58,7 @@ endfunction()
+ 
+ # Determines which FlashAttention kernel template instances to compile, returns them in OUT_SRCS.
+ function(ggml_cuda_fattn_instances DIR OUT_SRCS)
+-    set(FA_TYPES q4_0 q4_1 q5_0 q5_1 q8_0 bf16 f16 f8_e4m3)
++    set(FA_TYPES q4_0 q4_1 q5_0 q5_1 q8_0 bf16 f16 f8_e4m3 nvfp4)
+ 
+     string(TOLOWER "${GGML_CUDA_FA_QUANTS}" FA_QUANTS)
+     string(STRIP   "${FA_QUANTS}" FA_QUANTS)
+diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
+index 5b09dbc..deb5be7 100644
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -1030,16 +1030,10 @@ static __host__ __device__ __forceinline__ uint8_t ggml_cuda_fp32_to_f8_e4m3(flo
+ }
+ 
+ static __device__ __forceinline__ uint8_t ggml_cuda_fp32_to_ue4m3(float x) {
+-#if defined(BLACKWELL_MMA_AVAILABLE) // This is used for NVFP4 subblock scale quantizations only
+     if (!(x > 0.0f)) {
+         return 0;
+     }
+-    const __nv_fp8_e4m3 xf(x);
+-    return xf.__x;
+-#else
+-     GGML_UNUSED(x);
+-     NO_DEVICE_CODE; // Used only for NVFP4 Scales for Activations, only for Blackwell
+-#endif // defined(BLACKWELL_MMA_AVAILABLE)
++    return ggml_cuda_fp32_to_f8_e4m3(x) & 0x7Fu;
+ }
+ 
+ __device__ __forceinline__ uint8_t ggml_cuda_float_to_fp4_e2m1(float x, float e) {
+diff --git a/ggml/src/ggml-cuda/convert.cu b/ggml/src/ggml-cuda/convert.cu
+index 4d8bb79..5ad2074 100644
+--- a/ggml/src/ggml-cuda/convert.cu
++++ b/ggml/src/ggml-cuda/convert.cu
+@@ -728,6 +728,8 @@ to_fp16_nc_cuda_t ggml_get_to_fp16_nc_cuda(ggml_type type) {
+             return dequantize_block_cuda<QK5_1, QR5_1, dequantize_q5_1>;
+         case GGML_TYPE_Q8_0:
+             return dequantize_block_cuda<QK8_0, QR8_0, dequantize_q8_0>;
++        case GGML_TYPE_NVFP4:
++            return dequantize_block_cuda<QK_NVFP4, 1, dequantize_nvfp4>;
+         case GGML_TYPE_F8_E4M3:
+             return convert_unary_cuda<ggml_fp8_e4m3_t>;
+         case GGML_TYPE_BF16:
+@@ -755,6 +757,8 @@ to_bf16_nc_cuda_t ggml_get_to_bf16_nc_cuda(ggml_type type) {
+             return dequantize_block_cuda<QK5_1, QR5_1, dequantize_q5_1>;
+         case GGML_TYPE_Q8_0:
+             return dequantize_block_cuda<QK8_0, QR8_0, dequantize_q8_0>;
++        case GGML_TYPE_NVFP4:
++            return dequantize_block_cuda<QK_NVFP4, 1, dequantize_nvfp4>;
+         case GGML_TYPE_F8_E4M3:
+             return convert_unary_cuda<ggml_fp8_e4m3_t>;
+         case GGML_TYPE_F16:
+@@ -782,6 +786,8 @@ to_fp32_nc_cuda_t ggml_get_to_fp32_nc_cuda(ggml_type type) {
+             return dequantize_block_cuda<QK5_1, QR5_1, dequantize_q5_1>;
+         case GGML_TYPE_Q8_0:
+             return dequantize_block_cuda<QK8_0, QR8_0, dequantize_q8_0>;
++        case GGML_TYPE_NVFP4:
++            return dequantize_block_cuda<QK_NVFP4, 1, dequantize_nvfp4>;
+         case GGML_TYPE_F8_E4M3:
+             return convert_unary_cuda<ggml_fp8_e4m3_t>;
+         case GGML_TYPE_BF16:
+diff --git a/ggml/src/ggml-cuda/cpy-utils.cuh b/ggml/src/ggml-cuda/cpy-utils.cuh
+index 7697c29..6754ab1 100644
+--- a/ggml/src/ggml-cuda/cpy-utils.cuh
++++ b/ggml/src/ggml-cuda/cpy-utils.cuh
+@@ -186,6 +186,104 @@ static __device__ void quantize_f32_iq4_nl_block(const float * __restrict__ x, b
+     y->d = sumq2 > 0 ? sumqx/sumq2 : d;
+ }
+ 
++static __device__ __forceinline__ float nvfp4_subblock_error(
++        const float * __restrict__ xb, const float inv_scale, const float scale_dequant) {
++    float err = 0.0f;
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= GGML_CUDA_CC_BLACKWELL && CUDART_VERSION >= 12080
++#pragma unroll
++    for (int j = 0; j < QK_NVFP4_SUB; j += 4) {
++        const float v0 = xb[j + 0];
++        const float v1 = xb[j + 1];
++        const float v2 = xb[j + 2];
++        const float v3 = xb[j + 3];
++        const __nv_fp4x4_e2m1 q(make_float4(v0 * inv_scale, v1 * inv_scale, v2 * inv_scale, v3 * inv_scale));
++        const __nv_fp4x4_storage_t q_s = q.__x;
++        const float2 dq0 = __half22float2(half2(__nv_cvt_fp4x2_to_halfraw2((__nv_fp4x2_storage_t) q_s, __NV_E2M1)));
++        const float2 dq1 = __half22float2(half2(__nv_cvt_fp4x2_to_halfraw2((__nv_fp4x2_storage_t) (q_s >> 8u), __NV_E2M1)));
++        const float e0 = v0 - dq0.x * scale_dequant;
++        const float e1 = v1 - dq0.y * scale_dequant;
++        const float e2 = v2 - dq1.x * scale_dequant;
++        const float e3 = v3 - dq1.y * scale_dequant;
++        err = fmaf(e0, e0, err);
++        err = fmaf(e1, e1, err);
++        err = fmaf(e2, e2, err);
++        err = fmaf(e3, e3, err);
++    }
++#else
++    const float half_scale = 0.5f * scale_dequant;
++#pragma unroll
++    for (int j = 0; j < QK_NVFP4_SUB; ++j) {
++        const float v = xb[j];
++        const uint8_t q = ggml_cuda_float_to_fp4_e2m1(v, inv_scale);
++        const float e = v - (float) kvalues_mxfp4[q] * half_scale;
++        err = fmaf(e, e, err);
++    }
++#endif
++    return err;
++}
++
++static __device__ void quantize_f32_nvfp4_block(const float * __restrict__ x, block_nvfp4 * __restrict__ y) {
++#pragma unroll
++    for (int s = 0; s < QK_NVFP4 / QK_NVFP4_SUB; ++s) {
++        const float * xb = x + s * QK_NVFP4_SUB;
++
++        float amax = 0.0f;
++#pragma unroll
++        for (int j = 0; j < QK_NVFP4_SUB; ++j) {
++            amax = fmaxf(amax, fabsf(xb[j]));
++        }
++
++        const int first_code = (int) ggml_cuda_fp32_to_ue4m3(amax / 6.0f);
++        uint8_t best_ue = (uint8_t) first_code;
++        float best_d = ggml_cuda_ue4m3_to_fp32(best_ue);
++
++        if (amax > 0.0f) {
++            static constexpr int test_offsets[7] = { 0, -1, 1, -2, 2, -3, -4 };
++            const float inv0 = best_d > 0.0f ? 0.5f / best_d : 0.0f;
++            float best_err = nvfp4_subblock_error(xb, inv0, 2.0f * best_d);
++
++#pragma unroll
++            for (int i = 1; i < 7; ++i) {
++                const int cand = first_code + test_offsets[i];
++                if (cand < 1 || cand > 0x7E) {
++                    continue;
++                }
++                const float cd = ggml_cuda_ue4m3_to_fp32((uint8_t) cand);
++                const float cinv = cd > 0.0f ? 0.5f / cd : 0.0f;
++                const float cerr = nvfp4_subblock_error(xb, cinv, 2.0f * cd);
++                if (cerr < best_err) {
++                    best_err = cerr;
++                    best_ue = (uint8_t) cand;
++                    best_d = cd;
++                }
++            }
++        }
++
++        y->d[s] = best_ue;
++        const float inv_scale = best_d > 0.0f ? 0.5f / best_d : 0.0f;
++
++        uint8_t * yqs = y->qs + s * (QK_NVFP4_SUB / 2);
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= GGML_CUDA_CC_BLACKWELL && CUDART_VERSION >= 12080
++#pragma unroll
++        for (int j = 0; j < QK_NVFP4_SUB / 2; j += 2) {
++            __nv_fp4x4_e2m1 q4(make_float4(
++                xb[j + 0] * inv_scale, xb[j + QK_NVFP4_SUB / 2 + 0] * inv_scale,
++                xb[j + 1] * inv_scale, xb[j + QK_NVFP4_SUB / 2 + 1] * inv_scale));
++            const uint16_t packed = *reinterpret_cast<const uint16_t *>(&q4);
++            yqs[j + 0] = (uint8_t) (packed & 0xFFu);
++            yqs[j + 1] = (uint8_t) (packed >> 8);
++        }
++#else
++#pragma unroll
++        for (int j = 0; j < QK_NVFP4_SUB / 2; ++j) {
++            const uint8_t x0 = ggml_cuda_float_to_fp4_e2m1(xb[j],                    inv_scale);
++            const uint8_t x1 = ggml_cuda_float_to_fp4_e2m1(xb[j + QK_NVFP4_SUB / 2], inv_scale);
++            yqs[j] = x0 | (x1 << 4);
++        }
++#endif
++    }
++}
++
+ // Wrapper functions for cpy.cu compatibility
+ static __device__ void cpy_blck_f32_q4_0(const char * cxi, char * cdsti) {
+     quantize_f32_q4_0_block((const float *)cxi, (block_q4_0 *)cdsti);
+@@ -211,6 +309,10 @@ static __device__ void cpy_blck_f32_iq4_nl(const char * cxi, char * cdsti) {
+     quantize_f32_iq4_nl_block((const float *)cxi, (block_iq4_nl *)cdsti);
+ }
+ 
++static __device__ void cpy_blck_f32_nvfp4(const char * cxi, char * cdsti) {
++    quantize_f32_nvfp4_block((const float *)cxi, (block_nvfp4 *)cdsti);
++}
++
+ template<typename src_t, typename dst_t>
+ static __device__ void cpy_1_scalar(const char * cxi, char * cdsti) {
+     *(dst_t *) cdsti = ggml_cuda_cast<dst_t>(*(const src_t *) cxi);
+diff --git a/ggml/src/ggml-cuda/cpy.cu b/ggml/src/ggml-cuda/cpy.cu
+index f1f1bf2..0cfb607 100644
+--- a/ggml/src/ggml-cuda/cpy.cu
++++ b/ggml/src/ggml-cuda/cpy.cu
+@@ -109,6 +109,23 @@ static __device__ void cpy_blck_q8_0_f32(const char * cxi, char * cdsti) {
+     }
+ }
+ 
++static __device__ void cpy_blck_nvfp4_f32(const char * cxi, char * cdsti) {
++    const block_nvfp4 * xb = (const block_nvfp4 *) cxi;
++    float * cdstf = (float *) cdsti;
++
++#pragma unroll
++    for (int s = 0; s < QK_NVFP4 / QK_NVFP4_SUB; ++s) {
++        const float d = ggml_cuda_ue4m3_to_fp32(xb->d[s]);
++        float * yb = cdstf + s * QK_NVFP4_SUB;
++#pragma unroll
++        for (int j = 0; j < QK_NVFP4_SUB / 2; ++j) {
++            const uint8_t q = xb->qs[s * (QK_NVFP4_SUB / 2) + j];
++            yb[j]                    = d * kvalues_mxfp4[q & 0x0Fu];
++            yb[j + QK_NVFP4_SUB / 2] = d * kvalues_mxfp4[q >> 4];
++        }
++    }
++}
++
+ template<dequantize_kernel_t dequant, int qk>
+ static __device__ void cpy_blck_q_f32(const char * cxi, char * cdsti) {
+     float * cdstf = (float *)(cdsti);
+@@ -386,6 +403,30 @@ static void ggml_cpy_f32_iq4_nl_cuda(
+         (cx, cdst, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13);
+ }
+ 
++static void ggml_cpy_f32_nvfp4_cuda(
++    const char * cx, char * cdst, const int64_t ne,
++    const int64_t ne00, const int64_t ne01, const int64_t ne02, const int64_t nb00, const int64_t nb01, const int64_t nb02,
++    const int64_t nb03, const int64_t ne10, const int64_t ne11, const int64_t ne12, const int64_t nb10, const int64_t nb11, const int64_t nb12, const int64_t nb13, cudaStream_t stream) {
++
++    GGML_ASSERT(ne % QK_NVFP4 == 0);
++    const int64_t num_blocks = (ne/QK_NVFP4 + CUDA_CPY_BLOCK_SIZE - 1) / CUDA_CPY_BLOCK_SIZE;
++    GGML_ASSERT(num_blocks <= INT_MAX);
++    cpy_f32_q<cpy_blck_f32_nvfp4, QK_NVFP4><<<num_blocks, CUDA_CPY_BLOCK_SIZE, 0, stream>>>
++        (cx, cdst, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13);
++}
++
++static void ggml_cpy_nvfp4_f32_cuda(
++    const char * cx, char * cdst, const int64_t ne,
++    const int64_t ne00, const int64_t ne01, const int64_t ne02, const int64_t nb00, const int64_t nb01, const int64_t nb02,
++    const int64_t nb03, const int64_t ne10, const int64_t ne11, const int64_t ne12, const int64_t nb10, const int64_t nb11, const int64_t nb12, const int64_t nb13, cudaStream_t stream) {
++
++    GGML_ASSERT(ne % QK_NVFP4 == 0);
++    const int64_t num_blocks = (ne/QK_NVFP4 + CUDA_CPY_BLOCK_SIZE - 1) / CUDA_CPY_BLOCK_SIZE;
++    GGML_ASSERT(num_blocks <= INT_MAX);
++    cpy_q_f32<cpy_blck_nvfp4_f32, QK_NVFP4><<<num_blocks, CUDA_CPY_BLOCK_SIZE, 0, stream>>>
++        (cx, cdst, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13);
++}
++
+ // check if a same-type copy reduces to a 2D strided copy (height rows of width
+ // contiguous bytes), so it can use cudaMemcpy2DAsync instead of the scalar kernel
+ static bool ggml_cuda_cpy_as_memcpy_2d(const ggml_tensor * src0, const ggml_tensor * src1,
+@@ -563,6 +604,12 @@ void ggml_cuda_cpy(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, gg
+     } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_IQ4_NL) {
+         ggml_cpy_f32_iq4_nl_cuda
+                 (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
++    } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_NVFP4) {
++        ggml_cpy_f32_nvfp4_cuda
++                (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
++    } else if (src0->type == GGML_TYPE_NVFP4 && src1->type == GGML_TYPE_F32) {
++        ggml_cpy_nvfp4_f32_cuda
++                (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
+     } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_Q5_1) {
+         ggml_cpy_f32_q5_1_cuda
+                 (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
+diff --git a/ggml/src/ggml-cuda/dequantize.cuh b/ggml/src/ggml-cuda/dequantize.cuh
+index 651524b..07bcb54 100644
+--- a/ggml/src/ggml-cuda/dequantize.cuh
++++ b/ggml/src/ggml-cuda/dequantize.cuh
+@@ -119,6 +119,22 @@ static __device__ __forceinline__ void dequantize_q8_0(const void * vx, const in
+     v.y *= d;
+ }
+ 
++static __device__ __forceinline__ void dequantize_nvfp4(const void * vx, const int64_t ib, const int iqs, float2 & v) {
++    const block_nvfp4 * x = (const block_nvfp4 *) vx;
++
++    const int sub   = iqs / QK_NVFP4_SUB;
++    const int local = iqs % QK_NVFP4_SUB;
++    const int qs0   = sub * (QK_NVFP4_SUB / 2) + (local & 7);
++    const int shift = (local >= QK_NVFP4_SUB / 2) ? 4 : 0;
++
++    const float d = ggml_cuda_ue4m3_to_fp32(x[ib].d[sub]);
++    const uint8_t q0 = (x[ib].qs[qs0 + 0] >> shift) & 0x0Fu;
++    const uint8_t q1 = (x[ib].qs[qs0 + 1] >> shift) & 0x0Fu;
++
++    v.x = d * kvalues_mxfp4[q0];
++    v.y = d * kvalues_mxfp4[q1];
++}
++
+ //================================== k-quants
+ 
+ // Each call dequantizes one super-block of QK_K values into y using the
+diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
+index 0653309..7d8199c 100644
+--- a/ggml/src/ggml-cuda/fattn-common.cuh
++++ b/ggml/src/ggml-cuda/fattn-common.cuh
+@@ -204,6 +204,66 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_f8_e4m3(
+     return sum;
+ }
+ 
++template <int D, int nthreads>
++static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_nvfp4(
++    const char * __restrict__ K_c, const void * __restrict__ Q_v, const int * __restrict__ Q_q8, const void * __restrict__ Q_ds_v) {
++
++    const block_nvfp4 * K_nvfp4 = (const block_nvfp4 *) K_c;
++    GGML_UNUSED(Q_q8);
++    GGML_UNUSED(Q_ds_v);
++
++    float sum = 0.0f;
++
++#pragma unroll
++    for (int k_KQ_0 = 0; k_KQ_0 < D; k_KQ_0 += nthreads*4) {
++        const int k_KQ   = k_KQ_0 + (threadIdx.x % nthreads)*4;
++        const int ib     = k_KQ / QK_NVFP4;
++        const int in_blk = k_KQ % QK_NVFP4;
++        const int sub    = in_blk / QK_NVFP4_SUB;
++        const int local  = in_blk % QK_NVFP4_SUB;
++        const int qs_off = sub * (QK_NVFP4_SUB / 2) + (local & 7);
++        const int shift  = (local >> 3) << 2;
++
++        uint32_t q4;
++        ggml_cuda_memcpy_1<sizeof(q4)>(&q4, K_nvfp4[ib].qs + qs_off);
++        q4 = (q4 >> shift) & 0x0F0F0F0Fu;
++
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= GGML_CUDA_CC_BLACKWELL && CUDART_VERSION >= 12080 && defined(V_DOT2_F32_F16_AVAILABLE)
++        const __nv_fp4x2_storage_t p0 = (uint8_t) ((q4 & 0x0Fu) | ((q4 >> 4) & 0xF0u));
++        const __nv_fp4x2_storage_t p1 = (uint8_t) (((q4 >> 16) & 0x0Fu) | ((q4 >> 20) & 0xF0u));
++        const half2 v0 = half2(__nv_cvt_fp4x2_to_halfraw2(p0, __NV_E2M1));
++        const half2 v1 = half2(__nv_cvt_fp4x2_to_halfraw2(p1, __NV_E2M1));
++        const half2 q0 = ((const half2 *) Q_v)[k_KQ_0/(2*nthreads) + 0];
++        const half2 q1 = ((const half2 *) Q_v)[k_KQ_0/(2*nthreads) + 1];
++
++        float sub_sum = 0.0f;
++        ggml_cuda_mad(sub_sum, v0, q0);
++        ggml_cuda_mad(sub_sum, v1, q1);
++
++        const uint8_t d_raw  = K_nvfp4[ib].d[sub];
++        const uint8_t d_bits = (d_raw == 0x7Fu || d_raw == 0xFFu) ? 0u : (d_raw & 0x7Fu);
++        const float d = static_cast<float>(*reinterpret_cast<const __nv_fp8_e4m3 *>(&d_bits));
++        sum += d * sub_sum;
++#else
++        const float d  = ggml_cuda_ue4m3_to_fp32(K_nvfp4[ib].d[sub]);
++        const float v0 = (float) kvalues_mxfp4[(q4 >>  0) & 0x0Fu];
++        const float v1 = (float) kvalues_mxfp4[(q4 >>  8) & 0x0Fu];
++        const float v2 = (float) kvalues_mxfp4[(q4 >> 16) & 0x0Fu];
++        const float v3 = (float) kvalues_mxfp4[(q4 >> 24) & 0x0Fu];
++#ifdef V_DOT2_F32_F16_AVAILABLE
++        const float2 q0 = __half22float2(((const half2 *) Q_v)[k_KQ_0/(2*nthreads) + 0]);
++        const float2 q1 = __half22float2(((const half2 *) Q_v)[k_KQ_0/(2*nthreads) + 1]);
++#else
++        const float2 q0 = ((const float2 *) Q_v)[k_KQ_0/(2*nthreads) + 0];
++        const float2 q1 = ((const float2 *) Q_v)[k_KQ_0/(2*nthreads) + 1];
++#endif // V_DOT2_F32_F16_AVAILABLE
++        sum += d * (v0*q0.x + v1*q0.y + v2*q1.x + v3*q1.y);
++#endif
++    }
++
++    return sum;
++}
++
+ template<int D, int nthreads>
+ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_q4_0(
+     const char * __restrict__ K_c, const void * __restrict__ Q_v, const int * __restrict__ Q_q8, const void * __restrict__ Q_ds_v) {
+@@ -477,6 +537,56 @@ static __device__ __forceinline__ void dequantize_V_f8_e4m3(const void * __restr
+     }
+ }
+ 
++template <typename T, int ne>
++static __device__ __forceinline__ void dequantize_V_nvfp4(const void * __restrict__ vx, void * __restrict__ dst, const int64_t i0) {
++    static_assert(ne == 2 || ne == 4, "bad ne");
++    static_assert(std::is_same_v<T, half> || std::is_same_v<T, float>, "unsupported type");
++
++    const block_nvfp4 * x = (const block_nvfp4 *) vx;
++
++    const int64_t ib     = i0 / QK_NVFP4;
++    const int     in_blk = i0 % QK_NVFP4;
++    const int     sub    = in_blk / QK_NVFP4_SUB;
++    const int     local  = in_blk % QK_NVFP4_SUB;
++    const int     qs_off = sub * (QK_NVFP4_SUB / 2) + (local & 7);
++    const int     shift  = (local >> 3) << 2;
++
++    uint32_t q = 0;
++    ggml_cuda_memcpy_1<ne>(&q, x[ib].qs + qs_off);
++    q = (q >> shift) & 0x0F0F0F0Fu;
++
++    if constexpr (std::is_same_v<T, half>) {
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= GGML_CUDA_CC_BLACKWELL && CUDART_VERSION >= 12080 && defined(FP16_AVAILABLE)
++        const uint8_t d_raw  = x[ib].d[sub];
++        const uint8_t d_bits = (d_raw == 0x7Fu || d_raw == 0xFFu) ? 0u : (d_raw & 0x7Fu);
++        const half2 d_h2 = __half2half2(half(__nv_cvt_fp8_to_halfraw(d_bits, __NV_E4M3)));
++#pragma unroll
++        for (int l0 = 0; l0 < ne; l0 += 2) {
++            const __nv_fp4x2_storage_t p = (uint8_t) (((q >> (8*l0)) & 0x0Fu) | ((q >> (8*l0 + 4)) & 0xF0u));
++            const half2 v_h2 = half2(__nv_cvt_fp4x2_to_halfraw2(p, __NV_E2M1));
++            ((half2 *) dst)[l0/2] = __hmul2(d_h2, v_h2);
++        }
++#elif defined(FP16_AVAILABLE)
++        const float d = ggml_cuda_ue4m3_to_fp32(x[ib].d[sub]);
++        const half2 d_h2 = make_half2(d, d);
++#pragma unroll
++        for (int l0 = 0; l0 < ne; l0 += 2) {
++            const float v0 = (float) kvalues_mxfp4[(q >> (8*(l0 + 0))) & 0x0Fu];
++            const float v1 = (float) kvalues_mxfp4[(q >> (8*(l0 + 1))) & 0x0Fu];
++            ((half2 *) dst)[l0/2] = __hmul2(d_h2, make_half2(v0, v1));
++        }
++#else
++        NO_DEVICE_CODE;
++#endif // FP16_AVAILABLE
++    } else if constexpr (std::is_same_v<T, float>) {
++        const float d = ggml_cuda_ue4m3_to_fp32(x[ib].d[sub]);
++#pragma unroll
++        for (int l = 0; l < ne; ++l) {
++            ((float *) dst)[l] = d * (float) kvalues_mxfp4[(q >> (8*l)) & 0x0Fu];
++        }
++    }
++}
++
+ template <typename T, int ne>
+ static __device__ __forceinline__ void dequantize_V_q4_0(const void * __restrict__ vx, void * __restrict__ dst, const int64_t i0) {
+     const block_q4_0 * x = (const block_q4_0 *) vx;
+@@ -964,6 +1074,8 @@ constexpr __device__ vec_dot_KQ_t get_vec_dot_KQ() {
+         return vec_dot_fattn_vec_KQ_bf16<D, nthreads>;
+     } else if constexpr (type_K == GGML_TYPE_F8_E4M3) {
+         return vec_dot_fattn_vec_KQ_f8_e4m3<D, nthreads>;
++    } else if constexpr (type_K == GGML_TYPE_NVFP4) {
++        return vec_dot_fattn_vec_KQ_nvfp4<D, nthreads>;
+     } else {
+         static_assert(type_K == -1, "bad type");
+         return nullptr;
+@@ -988,6 +1100,8 @@ constexpr __device__ dequantize_V_t get_dequantize_V() {
+         return dequantize_V_bf16<float, ne>;
+     } else if constexpr (type_V == GGML_TYPE_F8_E4M3) {
+         return dequantize_V_f8_e4m3<T, ne>;
++    } else if constexpr (type_V == GGML_TYPE_NVFP4) {
++        return dequantize_V_nvfp4<T, ne>;
+     } else {
+         static_assert(type_V == -1, "bad type");
+         return nullptr;
+diff --git a/ggml/src/ggml-cuda/fattn-vec.cuh b/ggml/src/ggml-cuda/fattn-vec.cuh
+index 0ea46cc..ad7e9f6 100644
+--- a/ggml/src/ggml-cuda/fattn-vec.cuh
++++ b/ggml/src/ggml-cuda/fattn-vec.cuh
+@@ -75,9 +75,9 @@ static __global__ void flash_attn_ext_vec(
+ 
+ #ifdef GGML_USE_HIP
+ #ifdef RDNA
+-    constexpr int nthreads_KQ_q = bias_indexed && type_K == GGML_TYPE_F8_E4M3 ? 16 : 2;
++    constexpr int nthreads_KQ_q = bias_indexed && (type_K == GGML_TYPE_F8_E4M3 || type_K == GGML_TYPE_NVFP4) ? 16 : 2;
+ #else
+-    constexpr int nthreads_KQ_q = type_K == GGML_TYPE_F8_E4M3 && D == 256 && ncols == 2 ? 16 : 4;
++    constexpr int nthreads_KQ_q = (type_K == GGML_TYPE_F8_E4M3 || type_K == GGML_TYPE_NVFP4) && D == 256 && ncols == 2 ? 16 : 4;
+ #endif // RDNA
+     constexpr int nthreads_V_q  = (D/4 < 32 ? D/4 : 32);
+ #else
+@@ -96,7 +96,7 @@ static __global__ void flash_attn_ext_vec(
+     constexpr int V_cols_per_iter   = WARP_SIZE / nthreads_V;
+ 
+     constexpr vec_dot_KQ_t vec_dot_KQ = get_vec_dot_KQ<type_K, D, nthreads_KQ>();
+-    constexpr bool Q_q8_1 = type_K != GGML_TYPE_F16 && type_K != GGML_TYPE_BF16 && type_K != GGML_TYPE_F8_E4M3;
++    constexpr bool Q_q8_1 = type_K != GGML_TYPE_F16 && type_K != GGML_TYPE_BF16 && type_K != GGML_TYPE_F8_E4M3 && type_K != GGML_TYPE_NVFP4;
+ #ifdef V_DOT2_F32_F16_AVAILABLE
+     constexpr dequantize_V_t dequantize_V = get_dequantize_V<type_V, half,  V_rows_per_thread>();
+ #else
+@@ -204,7 +204,7 @@ static __global__ void flash_attn_ext_vec(
+         }
+ 
+         __syncthreads();
+-    } else if constexpr (type_K == GGML_TYPE_F8_E4M3) {
++    } else if constexpr (type_K == GGML_TYPE_F8_E4M3 || type_K == GGML_TYPE_NVFP4) {
+ #pragma unroll
+         for (int j = 0; j < ncols; ++j) {
+             const float * Q_j = (const float *) (Q + j*s01);
+@@ -637,6 +637,7 @@ void ggml_cuda_flash_attn_ext_vec_case(ggml_backend_cuda_context & ctx, ggml_ten
+     extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_Q8_0); \
+     extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_BF16); \
+     extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_F8_E4M3); \
++    extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_NVFP4); \
+ 
+ EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_F16)
+ EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_Q4_0)
+@@ -646,6 +647,7 @@ EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_Q5_1)
+ EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_Q8_0)
+ EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_BF16)
+ EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_F8_E4M3)
++EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_NVFP4)
+ 
+ EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_F16)
+ EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_Q4_0)
+@@ -655,6 +657,7 @@ EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_Q5_1)
+ EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_Q8_0)
+ EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_BF16)
+ EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_F8_E4M3)
++EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_NVFP4)
+ 
+ EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_F16)
+ EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q4_0)
+@@ -664,3 +667,4 @@ EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q5_1)
+ EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q8_0)
+ EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_BF16)
+ EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_F8_E4M3)
++EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_NVFP4)
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index 3f2fb01..6660041 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -528,6 +528,7 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     FATTN_VEC_CASES_ALL_D(Q8_0, F16)
+     FATTN_VEC_CASES_ALL_D(BF16, F16)
+     FATTN_VEC_CASES_ALL_D(F8_E4M3, F16)
++    FATTN_VEC_CASES_ALL_D(NVFP4, F16)
+ 
+     FATTN_VEC_CASES_ALL_D(F16,  Q4_0)
+     FATTN_VEC_CASES_ALL_D(Q4_0, Q4_0)
+@@ -537,6 +538,7 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     FATTN_VEC_CASES_ALL_D(Q8_0, Q4_0)
+     FATTN_VEC_CASES_ALL_D(BF16, Q4_0)
+     FATTN_VEC_CASES_ALL_D(F8_E4M3, Q4_0)
++    FATTN_VEC_CASES_ALL_D(NVFP4, Q4_0)
+ 
+     FATTN_VEC_CASES_ALL_D(F16,  Q4_1)
+     FATTN_VEC_CASES_ALL_D(Q4_0, Q4_1)
+@@ -546,6 +548,7 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     FATTN_VEC_CASES_ALL_D(Q8_0, Q4_1)
+     FATTN_VEC_CASES_ALL_D(BF16, Q4_1)
+     FATTN_VEC_CASES_ALL_D(F8_E4M3, Q4_1)
++    FATTN_VEC_CASES_ALL_D(NVFP4, Q4_1)
+ 
+     FATTN_VEC_CASES_ALL_D(F16,  Q5_0)
+     FATTN_VEC_CASES_ALL_D(Q4_0, Q5_0)
+@@ -555,6 +558,7 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     FATTN_VEC_CASES_ALL_D(Q8_0, Q5_0)
+     FATTN_VEC_CASES_ALL_D(BF16, Q5_0)
+     FATTN_VEC_CASES_ALL_D(F8_E4M3, Q5_0)
++    FATTN_VEC_CASES_ALL_D(NVFP4, Q5_0)
+ 
+     FATTN_VEC_CASES_ALL_D(F16,  Q5_1)
+     FATTN_VEC_CASES_ALL_D(Q4_0, Q5_1)
+@@ -564,6 +568,7 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     FATTN_VEC_CASES_ALL_D(Q8_0, Q5_1)
+     FATTN_VEC_CASES_ALL_D(BF16, Q5_1)
+     FATTN_VEC_CASES_ALL_D(F8_E4M3, Q5_1)
++    FATTN_VEC_CASES_ALL_D(NVFP4, Q5_1)
+ 
+     FATTN_VEC_CASES_ALL_D(F16,  Q8_0)
+     FATTN_VEC_CASES_ALL_D(Q4_0, Q8_0)
+@@ -573,6 +578,7 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     FATTN_VEC_CASES_ALL_D(Q8_0, Q8_0)
+     FATTN_VEC_CASES_ALL_D(BF16, Q8_0)
+     FATTN_VEC_CASES_ALL_D(F8_E4M3, Q8_0)
++    FATTN_VEC_CASES_ALL_D(NVFP4, Q8_0)
+ 
+     FATTN_VEC_CASES_ALL_D(F16,  BF16)
+     FATTN_VEC_CASES_ALL_D(Q4_0, BF16)
+@@ -582,6 +588,7 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     FATTN_VEC_CASES_ALL_D(Q8_0, BF16)
+     FATTN_VEC_CASES_ALL_D(BF16, BF16)
+     FATTN_VEC_CASES_ALL_D(F8_E4M3, BF16)
++    FATTN_VEC_CASES_ALL_D(NVFP4, BF16)
+ 
+     FATTN_VEC_CASES_ALL_D(F16, F8_E4M3)
+     FATTN_VEC_CASES_ALL_D(Q4_0, F8_E4M3)
+@@ -591,6 +598,17 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     FATTN_VEC_CASES_ALL_D(Q8_0, F8_E4M3)
+     FATTN_VEC_CASES_ALL_D(BF16, F8_E4M3)
+     FATTN_VEC_CASES_ALL_D(F8_E4M3, F8_E4M3)
++    FATTN_VEC_CASES_ALL_D(NVFP4, F8_E4M3)
++
++    FATTN_VEC_CASES_ALL_D(F16, NVFP4)
++    FATTN_VEC_CASES_ALL_D(Q4_0, NVFP4)
++    FATTN_VEC_CASES_ALL_D(Q4_1, NVFP4)
++    FATTN_VEC_CASES_ALL_D(Q5_0, NVFP4)
++    FATTN_VEC_CASES_ALL_D(Q5_1, NVFP4)
++    FATTN_VEC_CASES_ALL_D(Q8_0, NVFP4)
++    FATTN_VEC_CASES_ALL_D(BF16, NVFP4)
++    FATTN_VEC_CASES_ALL_D(F8_E4M3, NVFP4)
++    FATTN_VEC_CASES_ALL_D(NVFP4, NVFP4)
+ 
+     return nullptr;
+ }
+@@ -635,6 +653,7 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
+         case GGML_TYPE_Q5_1:
+         case GGML_TYPE_Q8_0:
+         case GGML_TYPE_F8_E4M3:
++        case GGML_TYPE_NVFP4:
+             return true;
+         default:
+             return false;
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 8bae601..8aece16 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -4336,7 +4336,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+                            (
+                                (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_BF16 || op->type == GGML_TYPE_F8_E4M3 ||
+                                op->type == GGML_TYPE_Q4_0 || op->type == GGML_TYPE_Q4_1 || op->type == GGML_TYPE_Q5_0 ||
+-                               op->type == GGML_TYPE_Q5_1 || op->type == GGML_TYPE_Q8_0 || op->type == GGML_TYPE_IQ4_NL) &&
++                               op->type == GGML_TYPE_Q5_1 || op->type == GGML_TYPE_Q8_0 || op->type == GGML_TYPE_IQ4_NL ||
++                               op->type == GGML_TYPE_NVFP4) &&
+                                (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_BF16)
+                            ) || (
+                                op->type == GGML_TYPE_F16 && op->src[0]->type == GGML_TYPE_F16
+@@ -4403,6 +4404,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+                 if (src0_type == GGML_TYPE_F32 && src1_type == GGML_TYPE_IQ4_NL) {
+                     return true;
+                 }
++                if (src0_type == GGML_TYPE_F32 && src1_type == GGML_TYPE_NVFP4) {
++                    return true;
++                }
++                if (src0_type == GGML_TYPE_NVFP4 && src1_type == GGML_TYPE_F32) {
++                    return true;
++                }
+                 if (src0_type == GGML_TYPE_F32 && src1_type == GGML_TYPE_I32) {
+                     return true;
+                 }
+diff --git a/ggml/src/ggml-cuda/set-rows.cu b/ggml/src/ggml-cuda/set-rows.cu
+index e4fb516..3d7f138 100644
+--- a/ggml/src/ggml-cuda/set-rows.cu
++++ b/ggml/src/ggml-cuda/set-rows.cu
+@@ -337,6 +337,16 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
+             nb1, nb2, nb3,
+             stream
+         );
++    } else if (dst->type == GGML_TYPE_NVFP4) {
++        set_rows_cuda_quant<src_t, idx_t, block_nvfp4, QK_NVFP4, quantize_f32_nvfp4_block>(
++            src0_d, src1_d, (block_nvfp4*)dst->data,
++            ne00, ne01, ne02, ne03,
++            ne10, ne11, ne12, ne13,
++            nb01, nb02, nb03,
++            nb10, nb11, nb12,
++            nb1, nb2, nb3,
++            stream
++        );
+     } else {
+         GGML_ABORT("unsupported type %s", ggml_type_name(dst->type));
+     }
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-bf16-nvfp4.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-bf16-nvfp4.cu
+new file mode 100644
+index 0000000..ef2d2fb
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-bf16-nvfp4.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_BF16, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_BF16, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_BF16, GGML_TYPE_NVFP4);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-f16-nvfp4.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-f16-nvfp4.cu
+new file mode 100644
+index 0000000..74ecdc8
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-f16-nvfp4.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_F16, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_F16, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_F16, GGML_TYPE_NVFP4);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-f8_e4m3-nvfp4.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-f8_e4m3-nvfp4.cu
+new file mode 100644
+index 0000000..9de4b19
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-f8_e4m3-nvfp4.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_F8_E4M3, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_F8_E4M3, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_F8_E4M3, GGML_TYPE_NVFP4);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-bf16.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-bf16.cu
+new file mode 100644
+index 0000000..489808b
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-bf16.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_NVFP4, GGML_TYPE_BF16);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_NVFP4, GGML_TYPE_BF16);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_NVFP4, GGML_TYPE_BF16);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-f16.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-f16.cu
+new file mode 100644
+index 0000000..d7351e4
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-f16.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_NVFP4, GGML_TYPE_F16);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_NVFP4, GGML_TYPE_F16);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_NVFP4, GGML_TYPE_F16);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-f8_e4m3.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-f8_e4m3.cu
+new file mode 100644
+index 0000000..cd8664b
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-f8_e4m3.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_NVFP4, GGML_TYPE_F8_E4M3);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_NVFP4, GGML_TYPE_F8_E4M3);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_NVFP4, GGML_TYPE_F8_E4M3);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-nvfp4.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-nvfp4.cu
+new file mode 100644
+index 0000000..86aa84a
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-nvfp4.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_NVFP4, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_NVFP4, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_NVFP4, GGML_TYPE_NVFP4);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q4_0.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q4_0.cu
+new file mode 100644
+index 0000000..0a59e8e
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q4_0.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_NVFP4, GGML_TYPE_Q4_0);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_NVFP4, GGML_TYPE_Q4_0);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_NVFP4, GGML_TYPE_Q4_0);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q4_1.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q4_1.cu
+new file mode 100644
+index 0000000..b588e96
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q4_1.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_NVFP4, GGML_TYPE_Q4_1);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_NVFP4, GGML_TYPE_Q4_1);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_NVFP4, GGML_TYPE_Q4_1);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q5_0.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q5_0.cu
+new file mode 100644
+index 0000000..a808ed1
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q5_0.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_NVFP4, GGML_TYPE_Q5_0);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_NVFP4, GGML_TYPE_Q5_0);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_NVFP4, GGML_TYPE_Q5_0);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q5_1.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q5_1.cu
+new file mode 100644
+index 0000000..0e98ac6
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q5_1.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_NVFP4, GGML_TYPE_Q5_1);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_NVFP4, GGML_TYPE_Q5_1);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_NVFP4, GGML_TYPE_Q5_1);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q8_0.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q8_0.cu
+new file mode 100644
+index 0000000..6759202
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-nvfp4-q8_0.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_NVFP4, GGML_TYPE_Q8_0);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_NVFP4, GGML_TYPE_Q8_0);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_NVFP4, GGML_TYPE_Q8_0);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q4_0-nvfp4.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q4_0-nvfp4.cu
+new file mode 100644
+index 0000000..d975326
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q4_0-nvfp4.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_Q4_0, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_Q4_0, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_Q4_0, GGML_TYPE_NVFP4);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q4_1-nvfp4.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q4_1-nvfp4.cu
+new file mode 100644
+index 0000000..24f91a9
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q4_1-nvfp4.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_Q4_1, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_Q4_1, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_Q4_1, GGML_TYPE_NVFP4);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q5_0-nvfp4.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q5_0-nvfp4.cu
+new file mode 100644
+index 0000000..2d0ec75
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q5_0-nvfp4.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_Q5_0, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_Q5_0, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_Q5_0, GGML_TYPE_NVFP4);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q5_1-nvfp4.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q5_1-nvfp4.cu
+new file mode 100644
+index 0000000..c18c3ac
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q5_1-nvfp4.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_Q5_1, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_Q5_1, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_Q5_1, GGML_TYPE_NVFP4);
+diff --git a/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q8_0-nvfp4.cu b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q8_0-nvfp4.cu
+new file mode 100644
+index 0000000..1369635
+--- /dev/null
++++ b/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q8_0-nvfp4.cu
+@@ -0,0 +1,7 @@
++// This file has been autogenerated by generate_cu_files.py, do not edit manually.
++
++#include "../fattn-vec.cuh"
++
++DECL_FATTN_VEC_CASE( 64, GGML_TYPE_Q8_0, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(128, GGML_TYPE_Q8_0, GGML_TYPE_NVFP4);
++DECL_FATTN_VEC_CASE(256, GGML_TYPE_Q8_0, GGML_TYPE_NVFP4);
+diff --git a/ggml/src/ggml-cuda/template-instances/generate_cu_files.py b/ggml/src/ggml-cuda/template-instances/generate_cu_files.py
+index eeabf41..906f3e1 100755
+--- a/ggml/src/ggml-cuda/template-instances/generate_cu_files.py
++++ b/ggml/src/ggml-cuda/template-instances/generate_cu_files.py
+@@ -8,7 +8,7 @@ HEAD_SIZES_KQ = [40, 64, 72, 80, 96, 112, 128, 192, 256, 320, 512, 576]
+ # DKQ -> DV override for asymmetric head dims.
+ HEAD_SIZES_V_OVERRIDE = {576: 512, 320: 256, 192: 128}
+ 
+-TYPES_KV = ["GGML_TYPE_F16", "GGML_TYPE_Q4_0", "GGML_TYPE_Q4_1", "GGML_TYPE_Q5_0", "GGML_TYPE_Q5_1", "GGML_TYPE_Q8_0", "GGML_TYPE_BF16", "GGML_TYPE_F8_E4M3"]
++TYPES_KV = ["GGML_TYPE_F16", "GGML_TYPE_Q4_0", "GGML_TYPE_Q4_1", "GGML_TYPE_Q5_0", "GGML_TYPE_Q5_1", "GGML_TYPE_Q8_0", "GGML_TYPE_BF16", "GGML_TYPE_F8_E4M3", "GGML_TYPE_NVFP4"]
+ 
+ TYPES_KV_TILE_MMA = ["GGML_TYPE_F16"]
+ 
+diff --git a/ggml/src/ggml-quants.c b/ggml/src/ggml-quants.c
+index 40ffe1e..936349d 100644
+--- a/ggml/src/ggml-quants.c
++++ b/ggml/src/ggml-quants.c
+@@ -378,10 +378,21 @@ void quantize_row_mxfp4_ref(const float * GGML_RESTRICT x, block_mxfp4 * GGML_RE
+     }
+ }
+ 
++static inline float nvfp4_subblock_error_ref(const float * xb, float d) {
++    float err = 0.0f;
++    for (int j = 0; j < QK_NVFP4_SUB; ++j) {
++        const int idx = best_index_mxfp4(xb[j], d);
++        const float diff = xb[j] - (float) kvalues_mxfp4[idx] * d;
++        err += diff * diff;
++    }
++    return err;
++}
++
+ void quantize_row_nvfp4_ref(const float * GGML_RESTRICT x, block_nvfp4 * GGML_RESTRICT y, int64_t k) {
+     static const int qk = QK_NVFP4;
+     static const int qk_sub = QK_NVFP4_SUB;
+     static const int n_sub = QK_NVFP4 / QK_NVFP4_SUB;
++    static const int test_offsets[7] = { 0, -1, 1, -2, 2, -3, -4 };
+ 
+     assert(k % qk == 0);
+ 
+@@ -398,10 +409,29 @@ void quantize_row_nvfp4_ref(const float * GGML_RESTRICT x, block_nvfp4 * GGML_RE
+                 }
+             }
+ 
+-            // UE4M3 scale: amax / 6.0 maps the max E2M1 value (6.0) to amax
+-            const uint8_t ue = ggml_fp32_to_ue4m3(amax / 6.0f);
++            // UE4M3 scale: start from amax / 6.0 and refine via local MSE search
++            const int first_code = (int) ggml_fp32_to_ue4m3(amax / 6.0f);
++            uint8_t ue = (uint8_t) first_code;
++            float d = ggml_ue4m3_to_fp32(ue);
++
++            if (amax > 0.0f) {
++                float best_err = nvfp4_subblock_error_ref(xb, d);
++                for (int t = 1; t < 7; ++t) {
++                    const int cand = first_code + test_offsets[t];
++                    if (cand < 1 || cand > 0x7E) {
++                        continue;
++                    }
++                    const float cd = ggml_ue4m3_to_fp32((uint8_t) cand);
++                    const float cerr = nvfp4_subblock_error_ref(xb, cd);
++                    if (cerr < best_err) {
++                        best_err = cerr;
++                        ue = (uint8_t) cand;
++                        d = cd;
++                    }
++                }
++            }
++
+             y[i].d[s] = ue;
+-            const float d = ggml_ue4m3_to_fp32(ue);
+ 
+             for (int j = 0; j < qk_sub/2; ++j) {
+                 const uint8_t x0 = best_index_mxfp4(xb[0        + j], d);
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 5136668..435f3f6 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -2852,7 +2852,7 @@ struct test_set_rows : public test_case {
+ 
+     double max_nmse_err() override {
+         if (type_dst == GGML_TYPE_Q2_0 || type_dst == GGML_TYPE_Q4_0 || type_dst == GGML_TYPE_Q4_1 ||
+-            type_dst == GGML_TYPE_IQ4_NL ||
++            type_dst == GGML_TYPE_IQ4_NL || type_dst == GGML_TYPE_NVFP4 ||
+             type_dst == GGML_TYPE_Q5_0 || type_dst == GGML_TYPE_Q5_1 || type_dst == GGML_TYPE_Q8_0) {
+             // estimate what the max nmse error would be if one quantized value is
+             // off by one. The test values are distributed in [-1,1], so it'll be
+@@ -3485,6 +3485,7 @@ struct test_cpy : public test_case {
+             return 0.0;
+         }
+         if (type_dst == GGML_TYPE_Q4_0 || type_dst == GGML_TYPE_Q4_1 || type_dst == GGML_TYPE_IQ4_NL ||
++            type_dst == GGML_TYPE_NVFP4 ||
+             type_dst == GGML_TYPE_Q5_0 || type_dst == GGML_TYPE_Q5_1 || type_dst == GGML_TYPE_Q8_0) {
+             // estimate what the max nmse error would be if one quantized value is
+             // off by one. The test values are distributed in [-150,150], so it'll be
+@@ -15031,6 +15032,14 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         for (ggml_type type_K : {GGML_TYPE_F16, GGML_TYPE_F8_E4M3}) {
+             test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {1, 1}, 256, 1, true, false, 0, 0, GGML_PREC_F32, type_K, GGML_TYPE_F8_E4M3));
+         }
++        for (ggml_type type_K : {GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_F8_E4M3, GGML_TYPE_NVFP4}) {
++            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {1, 1}, 256, 1, true, false, 0, 0, GGML_PREC_F32, type_K, GGML_TYPE_NVFP4));
++            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {1, 1}, 256, 2, true, false, 0, 0, GGML_PREC_F32, type_K, GGML_TYPE_NVFP4));
++            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {4, 1}, 512, 16, true, false, 0, 0, GGML_PREC_F32, type_K, GGML_TYPE_NVFP4));
++        }
++        test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {1, 1}, 256, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_NVFP4, GGML_TYPE_F16));
++        test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {1, 1}, 512, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_NVFP4, GGML_TYPE_NVFP4, {0, 2, 1, 3}));
++        test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {1, 1}, 512, 16, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_NVFP4, GGML_TYPE_NVFP4, {0, 2, 1, 3}));
+     }
+ 
+     // q8_0 KV cases: decode and prompt batches, KV pad, permuted KV, feature flags, and long context
