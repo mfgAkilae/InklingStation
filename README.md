@@ -15,7 +15,7 @@ Built with the same live dashboard and single-file executable workflow as [`mfgA
 
 ## Install on Windows
 
-1. Download **`Inkling-Station-Setup-0.7.1.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
+1. Download **`Inkling-Station-Setup-0.8.0.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
    - SmartScreen warns because the executable is unsigned: click **More info**, then **Run anyway**.
 2. On startup, Inkling Station discovers every GPU in your machine, automatically selects the relevant discrete GPU, and opens the setup window **before downloading anything**.
 3. Pick from the **GPU-tailored models** presented directly in the setup card (keeping the recommended default or switching to Max Quality, Balanced 4-Bit, Max 3-Bit, DSpark A/B, or Compact / 128K), choose your model folder (defaults to `<largest-local-drive>:\InklingStation\models`), and click **Download & set up**:
@@ -31,12 +31,12 @@ Inkling-Station.exe --uninstall
 
 ## Install on Linux
 
-1. Download **`Inkling-Station-0.7.1-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
+1. Download **`Inkling-Station-0.8.0-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
 2. Make it executable and start it:
 
 ```sh
-chmod +x Inkling-Station-0.7.1-x86_64.AppImage
-./Inkling-Station-0.7.1-x86_64.AppImage
+chmod +x Inkling-Station-0.8.0-x86_64.AppImage
+./Inkling-Station-0.8.0-x86_64.AppImage
 ```
 
 On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup` (or pass `--preset <id>` after checking `--list-presets`).
@@ -95,12 +95,25 @@ At every launch, Inkling Station enumerates **all physical GPUs** (NVIDIA via `n
 
 ---
 
+## Settings, 1M Context & Subagents
+
+Click **Settings** in the dashboard header to configure every runtime option without editing config files:
+
+- **Context Size (up to 1,048,576 · 1M native):** Inkling 2 Mini and DFlash2 natively support up to **1M tokens** (NoPE global attention + SWA-1024). Choose preset default, 32K–1M, or a custom token count with live KV VRAM estimates. On a 32 GB RTX 5090 with NVFP4, 262K fits with `q8_0/q4_0` KV and **512K** fits fully in VRAM with `q4_0/q4_0` KV; 1M fits in VRAM on compact quants.
+- **Parallel Slots & Subagents (`Main session first`):** Run 1–4 concurrent requests sharing a unified KV cache pool (`--kv-unified`). With 2+ slots and **Subagents** enabled, Inkling Station exposes `inkling-2-mini-subagent` from the same loaded weights (zero extra VRAM) and registers it across your selected coding agents with a bounded subagent context window.
+- **Faster Reasoning & Speculative Decoding:** Defaults to **probabilistic** speculative draft sampling (`--spec-draft-sampling probabilistic` — lossless rejection sampling at target temperature for faster high-entropy reasoning), quantized draft KV (`--spec-draft-type-k/v`), minimal sampler chain (`--samplers top_k;top_p;temperature`), configurable draft tokens, default reasoning effort (`none`..`max`), host-RAM prefix cache (`0–128 GiB`), and Vision toggle.
+- **API & Coding Agents:** Bind to `127.0.0.1`, `0.0.0.0`, or a specific local IPv4 address; generate Bearer API keys (`--api-key-file`); and toggle automatic registration for **T3 Code**, **OpenCode**, **Pi**, **DeepSeek Harness**, and **Copilot (VS Code)**.
+
+---
+
 ## T3 Code, OpenCode & Pi Integration
 
-Once the server reaches `ready`, Inkling Station automatically registers the model (idempotently, with timestamped backups) under provider **`inkling`** and model slug **`inkling/inkling-2-mini`**:
+Once the server reaches `ready` (or immediately when toggled in **Settings -> Coding agents**), Inkling Station idempotently registers **`inkling/inkling-2-mini`** (and **`inkling/inkling-2-mini-subagent`** when subagents are enabled) with timestamped backups across your selected coding agents:
 
 - **OpenCode:** `~/.config/opencode/opencode.json`
 - **Pi / T3 Code:** `~/.pi/agent/models.json` (Base URL `http://127.0.0.1:8001/v1`)
+- **DeepSeek Harness:** `~/.dsh/profiles/desktop/cordis.patch.yml` (+ `.env`)
+- **VS Code Copilot:** `chatLanguageModels.json` (Custom Endpoint group `Inkling Station`)
 
 ---
 

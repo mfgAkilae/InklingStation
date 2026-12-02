@@ -11,7 +11,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .config import LLAMA_CPP_TAG, MODEL_ID, PRESETS, Config
+from .config import LLAMA_CPP_TAG, MODEL_ID, PRESETS, Config, compute_subagent_context
 from .supervisor import LogBuffer
 
 
@@ -22,9 +22,13 @@ class MockEngine:
         self.state = "idle"
         self.preset = config.preset
         self.backend = "cuda" if "32g" in config.preset else "vulkan"
-        self.context = PRESETS[config.preset]["context"]
-        self.kv_k = PRESETS[config.preset]["kv_k"]
-        self.kv_v = PRESETS[config.preset]["kv_v"]
+        self.context = config.effective_target_context(config.preset)
+        self.kv_k, self.kv_v = config.effective_kv(config.preset)
+        self.slots = config.slots
+        self.subagent_context, self.subagent_fits = compute_subagent_context(
+            self.context, self.slots, config.main_first
+        )
+        self.before_start = None
         self.message = ""
         self.error: dict | None = None
         self.warnings: list[str] = []
@@ -57,6 +61,9 @@ class MockEngine:
             "context": self.context,
             "kv_k": self.kv_k,
             "kv_v": self.kv_v,
+            "slots": self.slots,
+            "subagent_context": self.subagent_context,
+            "subagent_fits": self.subagent_fits,
             "fit": {"context": self.context, "kv_gib": 0.83, "fixed_gib": 12.34, "needed_gib": 13.92,
                     "kv_k": self.kv_k, "kv_v": self.kv_v, "kv_downgraded": False},
             "message": self.message,
@@ -91,14 +98,19 @@ class MockEngine:
         self.ready_at = time.time()
 
     def start(self, preset_name: str | None = None, force: bool = False) -> bool:
+        if self.before_start is not None:
+            self.before_start()
         if preset_name and preset_name in PRESETS:
             self.preset = preset_name
-            self.backend = "cuda" if "32g" in preset_name else "vulkan"
-            self.context = PRESETS[preset_name]["context"]
-            self.kv_k = PRESETS[preset_name]["kv_k"]
-            self.kv_v = PRESETS[preset_name]["kv_v"]
-            self.facts["kv_tokens"] = self.context
-            self.facts["backend"] = f"{self.backend} (mock)"
+        self.backend = "cuda" if "32g" in self.preset else "vulkan"
+        self.context = self.config.effective_target_context(self.preset)
+        self.kv_k, self.kv_v = self.config.effective_kv(self.preset)
+        self.slots = self.config.slots
+        self.subagent_context, self.subagent_fits = compute_subagent_context(
+            self.context, self.slots, self.config.main_first
+        )
+        self.facts["kv_tokens"] = self.context
+        self.facts["backend"] = f"{self.backend} (mock)"
         if self.state == "ready":
             return False
         self.generation += 1

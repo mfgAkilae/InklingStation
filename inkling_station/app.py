@@ -26,15 +26,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, clients, installer, metrics, provision
+from . import __version__, clients, installer, metrics, provision, settings
 from .config import (
     ARTIFACTS,
+    CONTEXT_CHOICES,
+    DRAFT_SAMPLING_MODES,
+    KV_CACHE_CHOICES,
     LLAMA_CPP_TAG,
+    LOCAL_HOST,
     MODEL_ID,
     MODEL_SUBTITLE,
     MODEL_TITLE,
+    NATIVE_MAX_CONTEXT,
     PRESETS,
+    SUBAGENT_MODEL_ID,
     VALID_BACKENDS,
+    VALID_REASONING_EFFORTS,
     Config,
     data_dir,
     fit_context,
@@ -42,6 +49,7 @@ from .config import (
     resolve_backend,
     resource_path,
     save_settings,
+    settings_path,
     tailored_catalog,
 )
 from .gpu import GpuMonitor, query_once, select_relevant_gpu
@@ -61,6 +69,7 @@ class Station:
         self.config = config
         self.token = secrets.token_urlsafe(24)
         self.supervisor = supervisor or (MockEngine(config) if config.mock else Supervisor(config))
+        self.supervisor.before_start = self.apply_pending
         self.setup = Setup(config, self.supervisor.log)
         self.setup.on_done = self._start_or_idle
         self.auto_setup = False
@@ -70,7 +79,7 @@ class Station:
             if config.mock
             else GpuMonitor(config.gpu_match, requested_backend=config.backend, vision=config.vision)
         )
-        self.tracker = metrics.Tracker(context_limit=PRESETS[config.preset]["context"])
+        self.tracker = metrics.Tracker(context_limit=config.effective_target_context(config.preset))
         self.samples: deque[dict] = deque(maxlen=HISTORY)
         self.metrics_error: str | None = None
         self.quit_event = threading.Event()
@@ -83,6 +92,10 @@ class Station:
         self._generation = -1
         self._metric_failures = 0
         self._lock = threading.Lock()
+        self._settings_lock = threading.Lock()
+        self.settings_file = Path(config.config_path) if config.config_path else settings_path()
+        self.pending: dict = {}
+        self.after_restart: dict = {}
         self.httpd: ThreadingHTTPServer | None = None
 
     # ---- polling -----------------------------------------------------------------
@@ -105,7 +118,9 @@ class Station:
     def poll_once(self, tick: int = 0) -> None:
         sup = self.supervisor
         state = sup.state
-        base = f"http://127.0.0.1:{self.config.api_port}"
+        host = LOCAL_HOST if self.config.bind_host in (LOCAL_HOST, "0.0.0.0") else self.config.bind_host
+        base = f"http://{host}:{self.config.api_port}"
+        api_key = self.config.api_key
         if sup.generation != self._generation:
             self._generation = sup.generation
             self.tracker.reset(context_limit=sup.context)
@@ -113,19 +128,19 @@ class Station:
         live = None
         if state == "starting" and tick % 2 == 0:
             try:
-                if http_get(f"{base}/health", timeout=1.5)[0] == 200:
+                if http_get(f"{base}/health", timeout=1.5, api_key=api_key)[0] == 200:
                     sup.mark_ready()
             except (OSError, urllib.error.URLError):
                 pass
         elif state == "ready":
             try:
-                status, body = http_get(f"{base}/metrics", timeout=2.0)
+                status, body = http_get(f"{base}/metrics", timeout=2.0, api_key=api_key)
                 if status != 200:
                     raise OSError(f"HTTP {status}")
                 parsed = metrics.parse_prometheus(body.decode("utf-8", "replace"))
                 slots = None
                 try:
-                    s_status, s_body = http_get(f"{base}/slots", timeout=1.0)
+                    s_status, s_body = http_get(f"{base}/slots", timeout=1.0, api_key=api_key)
                     if s_status == 200:
                         s_parsed = json.loads(s_body.decode("utf-8", "replace"))
                         if isinstance(s_parsed, list):
@@ -168,9 +183,8 @@ class Station:
             preset = sel.get("recommended_preset") or preset
             self.config.preset = preset
         self.supervisor.preset = preset
-        self.supervisor.context = PRESETS[preset]["context"]
-        self.supervisor.kv_k = PRESETS[preset]["kv_k"]
-        self.supervisor.kv_v = PRESETS[preset]["kv_v"]
+        self.supervisor.context = self.config.effective_target_context(preset)
+        self.supervisor.kv_k, self.supervisor.kv_v = self.config.effective_kv(preset)
         self.supervisor.backend = backend
         if hasattr(self.supervisor, "facts") and isinstance(self.supervisor.facts, dict):
             self.supervisor.facts["backend"] = backend
@@ -228,6 +242,8 @@ class Station:
             vision=self.config.vision,
             spec_enabled=self.config.spec_enabled,
         )
+        with self._settings_lock:
+            pending_keys = sorted(self.pending)
         return {
             "now": round(time.time(), 3),
             "station": {
@@ -237,7 +253,7 @@ class Station:
                 "mock": self.config.mock,
                 "packaged": installer.is_packaged(),
                 "close_action": self.config.close_action,
-                "lan": self.config.lan,
+                "lan": self.config.shared,
                 "vision": self.config.vision,
                 "spec_enabled": self.config.spec_enabled,
                 "reasoning_effort": self.config.reasoning_effort,
@@ -248,12 +264,29 @@ class Station:
                 "title": MODEL_TITLE,
                 "subtitle": MODEL_SUBTITLE,
                 "context": snap["context"],
-                "max_seqs": preset["max_seqs"],
+                "context_target": self.config.effective_target_context(preset_key),
+                "max_seqs": snap.get("slots", self.config.slots),
+                "slots": snap.get("slots", self.config.slots),
+                "subagent_id": SUBAGENT_MODEL_ID,
+                "subagent_context": snap.get("subagent_context", 0),
+                "subagent_fits": snap.get("subagent_fits", False),
+                "ram_cache_gib": self.config.ram_cache_gib,
+                "draft_tokens": self.config.effective_draft_tokens(preset_key),
+                "draft_sampling": self.config.draft_sampling,
                 "spec_type": preset["spec_type"] if self.config.spec_enabled else "none",
                 "kv_k": snap["kv_k"],
                 "kv_v": snap["kv_v"],
             },
-            "api": {"base_url": self.config.api_base_url, "model": MODEL_ID, "slug": clients.MODEL_SLUG},
+            "api": {
+                "base_url": self.config.api_base_url,
+                "network_url": settings.network_url(self.config),
+                "key_hint": settings.key_hint(self.config.api_key),
+                "model": MODEL_ID,
+                "subagent_model": SUBAGENT_MODEL_ID,
+                "slug": clients.MODEL_SLUG,
+                "subagent_slug": clients.SUBAGENT_SLUG,
+            },
+            "settings_pending": pending_keys,
             "catalog": catalog,
             "presets": {
                 k: {
@@ -296,6 +329,135 @@ class Station:
             "log": sup.log.since(log_seq),
             "log_seq": sup.log.seq,
         }
+
+    # ---- settings ----------------------------------------------------------------
+
+    def _model_busy(self) -> bool:
+        return self.supervisor.state in ("preflight", "starting", "ready", "stopping")
+
+    def settings_json(self) -> dict:
+        with self._settings_lock:
+            saved = {**settings.values(self.config), **self.after_restart, **self.pending}
+            pending = sorted(self.pending)
+            after_restart = sorted(self.after_restart)
+        key = saved.pop("api_key")
+        preset_key = self.supervisor.preset
+        preset = PRESETS[preset_key]
+        card = self.gpu.latest or (self.gpu.selection.get("card") if self.gpu.selection else None)
+        return {
+            "values": saved,
+            "key_hint": settings.key_hint(key),
+            "pending": pending,
+            "after_restart": after_restart,
+            "addresses": settings.local_addresses(),
+            "primary": settings.primary_address(),
+            "running": self._model_busy(),
+            "platform": "windows" if os.name == "nt" else "linux",
+            "model": MODEL_ID,
+            "subagent_model": SUBAGENT_MODEL_ID,
+            "preset": preset_key,
+            "preset_context": preset["context"],
+            "preset_kv": f"{preset['kv_k']}/{preset['kv_v']}",
+            "preset_draft_tokens": int(preset.get("draft_n_max") or 7),
+            "preset_has_dflash2": "dflash" in (preset.get("spec_type") or "").lower(),
+            "gpu_free_mib": card.get("mem_free") if card else None,
+            "gpu_total_mib": card.get("mem_total") if card else None,
+            "gpu_name": (card.get("short_name") or card.get("name")) if card else "",
+            "agents": [{"id": agent, "label": clients.AGENTS[agent]} for agent in clients.AGENT_IDS],
+            "clients": self.supervisor.clients,
+            "file": "" if self.config.mock else str(self.settings_file),
+            "choices": {
+                "context": list(CONTEXT_CHOICES),
+                "kv_cache": list(KV_CACHE_CHOICES),
+                "reasoning_effort": list(VALID_REASONING_EFFORTS),
+                "draft_sampling": list(DRAFT_SAMPLING_MODES),
+            },
+            "limits": {
+                "context_size": [0, NATIVE_MAX_CONTEXT],
+                "draft_tokens": [0, settings.MAX_DRAFT_TOKENS],
+                "slots": [1, settings.MAX_SLOTS],
+                "ram_cache_gib": [0, settings.MAX_RAM_CACHE_GIB],
+                "port": [settings.MIN_PORT, 65535],
+            },
+        }
+
+    def save_settings(self, changes: dict) -> dict:
+        """Validate, persist, and stage/apply settings changes."""
+        with self._settings_lock:
+            saved = {**settings.values(self.config), **self.after_restart, **self.pending}
+            merged, error, field_name = settings.validate(self.config, saved, changes)
+            if error:
+                return {"ok": False, "error": error, "field": field_name}
+            changed = {key: value for key, value in merged.items() if saved[key] != value}
+            if changed and not self.config.mock:
+                to_write = dict(changed)
+                if "ram_cache_gib" in to_write:
+                    to_write["cache_ram_mib"] = int(to_write["ram_cache_gib"]) * 1024
+                if "api_host" in to_write:
+                    to_write["lan"] = to_write["api_host"] == "0.0.0.0"
+                try:
+                    save_settings(to_write, self.settings_file)
+                except (OSError, ValueError) as exc:
+                    return {"ok": False, "error": f"The settings file could not be written: {exc}", "field": ""}
+            busy = self._model_busy()
+            if not busy:
+                for key, value in self.pending.items():
+                    self._apply_one(key, value)
+                self.pending = {}
+            for key, value in changed.items():
+                if key in settings.RESTART_KEYS:
+                    self.after_restart[key] = value
+                elif key in settings.MODEL_KEYS and busy:
+                    self.pending[key] = value
+                else:
+                    self._apply_one(key, value)
+            live = settings.values(self.config)
+            self.pending = {key: value for key, value in self.pending.items() if live[key] != value}
+            self.after_restart = {key: value for key, value in self.after_restart.items() if live[key] != value}
+            if changed:
+                self.supervisor.log.add("--- Settings saved: " + ", ".join(sorted(changed)), "step")
+            return {
+                "ok": True,
+                "changed": sorted(changed),
+                "pending": sorted(self.pending),
+                "after_restart": sorted(self.after_restart),
+                "clients": self._agents_changed(changed),
+            }
+
+    def _apply_one(self, key: str, value) -> None:
+        setattr(self.config, key, value)
+        if key == "ram_cache_gib":
+            self.config.cache_ram_mib = int(value) * 1024
+        elif key == "api_host":
+            self.config.lan = value == "0.0.0.0"
+
+    def _agents_changed(self, changed: dict) -> dict:
+        if "agents" not in changed or self.config.mock or not self.config.register_clients:
+            return self.supervisor.clients
+        self.supervisor.refresh_clients(write=True)
+        return self.supervisor.clients
+
+    def apply_pending(self) -> None:
+        """Apply model settings saved while llama-server was running right before the next start."""
+        with self._settings_lock:
+            for key, value in self.pending.items():
+                self._apply_one(key, value)
+            self.pending = {}
+
+    def restart_model(self) -> None:
+        self.supervisor.stop()
+        # Give Windows WDDM / NVIDIA driver a short moment to reclaim VRAM before measuring free VRAM again
+        self.quit_event.wait(2.5)
+        if not self.quit_event.is_set():
+            self.apply_pending()
+            preset = self.supervisor.preset
+            if not self.config.mock:
+                backend = self.setup.backend or resolve_backend(self.config.backend, self.gpu.latest)
+                install = provision.check_installation(self.config, preset, backend=backend)
+                if not install["ready"]:
+                    self.setup.check(preset)
+                    return
+            self.supervisor.start(preset)
 
     # ---- window lifecycle --------------------------------------------------------
 
@@ -378,9 +540,8 @@ class Station:
             state = self.setup.check(gpu_selection=sel)
             # Sync supervisor with auto-selected preset and resolved backend from hardware check
             self.supervisor.preset = self.setup.preset
-            self.supervisor.context = PRESETS[self.setup.preset]["context"]
-            self.supervisor.kv_k = PRESETS[self.setup.preset]["kv_k"]
-            self.supervisor.kv_v = PRESETS[self.setup.preset]["kv_v"]
+            self.supervisor.context = self.config.effective_target_context(self.setup.preset)
+            self.supervisor.kv_k, self.supervisor.kv_v = self.config.effective_kv(self.setup.preset)
             self.supervisor.backend = self.setup.backend
             if state in ("off", "done"):
                 self._start_or_idle()
@@ -527,6 +688,11 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif url.path == "/api/ping":
             self._json(200, {"app": "inkling-station", "version": __version__})
+        elif url.path == "/api/settings":
+            if self.headers.get("X-Station-Token") != self.station.token:
+                self._send(403, b"Forbidden", "text/plain")
+                return
+            self._json(200, self.station.settings_json())
         elif url.path == "/api/state":
             if self.headers.get("X-Station-Token") == self.station.token:
                 self.station.note_poll()
@@ -623,6 +789,15 @@ class _Handler(BaseHTTPRequestHandler):
                     return
             save_settings({"preset": preset})
             self._json(200, {"ok": sup.start(preset, force=bool(payload.get("force")))})
+        elif url.path == "/api/settings":
+            values = payload.get("values")
+            if not isinstance(values, dict):
+                self._json(400, {"ok": False, "error": "values must be a JSON object", "field": ""})
+                return
+            self._json(200, station.save_settings(values))
+        elif url.path == "/api/restart":
+            threading.Thread(target=station.restart_model, name="restart", daemon=True).start()
+            self._json(200, {"ok": True})
         elif url.path == "/api/stop":
             threading.Thread(target=sup.stop, name="stop", daemon=True).start()
             self._json(200, {"ok": True})
@@ -676,8 +851,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", help="Path to inkling-station.json")
     p.add_argument("--preset", choices=sorted(PRESETS), help="Model & drafter preset")
     p.add_argument("--backend", choices=VALID_BACKENDS, help="GPU backend: auto (default), cuda, vulkan or rocm")
+    p.add_argument("--api-host", dest="api_host", help="IPv4 address to bind API (default: 127.0.0.1)")
+    p.add_argument("--api-key", dest="api_key", help="Bearer API key required by clients")
     p.add_argument("--api-port", "--port", type=int, dest="api_port", help="Port of the OpenAI API (default: 8001)")
     p.add_argument("--station-port", type=int, help="Port of the dashboard (default: 8011)")
+    p.add_argument("--context", type=int, dest="context_size", help="Context window (0=preset default, up to 1048576)")
+    p.add_argument("--kv-cache", choices=KV_CACHE_CHOICES, dest="kv_cache", help="KV cache format (default: auto)")
+    p.add_argument("--slots", type=int, dest="slots", help="Concurrent request slots sharing unified KV (1..4)")
+    p.add_argument("--main-first", action="store_true", dest="main_first", default=None,
+                   help="Expose inkling-2-mini-subagent with subagent context budget when slots >= 2")
+    p.add_argument("--ram-cache-gib", type=int, dest="ram_cache_gib", help="Host-RAM prefix cache in GiB (0..128)")
+    p.add_argument("--draft-tokens", type=int, dest="draft_tokens", help="Speculative draft tokens per round (0=default, 1..15)")
+    p.add_argument("--draft-sampling", choices=DRAFT_SAMPLING_MODES, dest="draft_sampling",
+                   help="Speculative draft sampling: probabilistic (default, faster reasoning) or greedy")
     p.add_argument("--effort", dest="reasoning_effort", help="Default reasoning_effort (none..max)")
     p.add_argument("--vision", action="store_true", default=None, help="Load mmproj-F16.gguf (~640 MiB VRAM)")
     p.add_argument("--no-spec", action="store_false", dest="spec_enabled", default=None, help="Disable speculative decoding")
@@ -692,6 +878,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--models-dir", "--location", dest="models_dir", help="Folder holding GGUF checkpoints")
     p.add_argument("--llama-bin", dest="llama_server_bin", help="Path to llama-server(.exe)")
     p.add_argument("--extra-args", help="Extra arguments appended to llama-server")
+    p.add_argument("--extra-env", dest="extra_env", help="Extra KEY=VALUE environment pairs for llama-server")
     p.add_argument("--mock", action="store_true", default=None, help="Fake server instead of GPU")
     p.add_argument("--setup", action="store_true", help="Download llama.cpp b12905 + preset GGUFs and exit")
     p.add_argument("--check", action="store_true", help="Print installation, relevant GPU & VRAM fit state as JSON")
@@ -725,9 +912,12 @@ def main(argv: list[str] | None = None) -> int:
         overrides = {
             k: getattr(args, k)
             for k in (
-                "preset", "backend", "api_port", "station_port", "reasoning_effort", "vision",
+                "preset", "backend", "api_host", "api_key", "api_port", "station_port",
+                "context_size", "kv_cache", "slots", "main_first", "ram_cache_gib",
+                "draft_tokens", "draft_sampling", "reasoning_effort", "vision",
                 "spec_enabled", "lan", "autostart", "open_window", "close_action", "gpu_match",
-                "models_dir", "llama_server_bin", "extra_args", "register_clients", "fit_context", "mock",
+                "models_dir", "llama_server_bin", "extra_args", "extra_env",
+                "register_clients", "fit_context", "mock",
             )
             if getattr(args, k, None) is not None
         }
@@ -829,10 +1019,16 @@ def main(argv: list[str] | None = None) -> int:
             sel, backend, preset = _detect_selection_and_defaults(config)
             card = sel["card"]
             ref_mib = card["mem_free"] if (card and card.get("mem_free")) else (30200 if "32g" in preset else 15200)
-            fit = fit_context(ref_mib, preset, vision=config.vision)
-            ctx = fit["context"] if (config.fit_context and fit) else PRESETS[preset]["context"]
-            kv_k = fit["kv_k"] if (config.fit_context and fit) else PRESETS[preset]["kv_k"]
-            kv_v = fit["kv_v"] if (config.fit_context and fit) else PRESETS[preset]["kv_v"]
+            target_ctx = config.effective_target_context(preset)
+            def_k, def_v = config.effective_kv(preset)
+            kv_override = None if config.kv_cache == "auto" else (def_k, def_v)
+            fit = fit_context(
+                ref_mib, preset, max_context=target_ctx, vision=config.vision,
+                kv_override=kv_override, slots=config.slots, spec_enabled=config.spec_enabled,
+            )
+            ctx = fit["context"] if (config.fit_context and fit) else target_ctx
+            kv_k = fit["kv_k"] if (config.fit_context and fit) else def_k
+            kv_v = fit["kv_v"] if (config.fit_context and fit) else def_v
             server = provision.find_llama_server(config, backend=backend) or (
                 provision.backend_bin_dir(config, backend) / ("llama-server.exe" if sys.platform == "win32" else "llama-server")
             )

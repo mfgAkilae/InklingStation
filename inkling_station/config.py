@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -14,10 +15,28 @@ from pathlib import Path
 from . import installer
 
 MODEL_ID = "inkling-2-mini"
+# Optional second alias served from the same loaded weights for subagents (zero extra VRAM).
+SUBAGENT_MODEL_ID = MODEL_ID + "-subagent"
 MODEL_TITLE = "Inkling 2 Mini"
 MODEL_SUBTITLE = "26.4B Looped MoE (5.4B eff.) · llama.cpp CUDA / Vulkan / ROCm"
 CONFIG_NAME = "inkling-station.json"
 OUTPUT_LIMIT = 32768
+NATIVE_MAX_CONTEXT = 1_048_576  # Native inkling2_loop + DFlash2 GGUF context_length (NoPE global layers)
+MIN_SUBAGENT_CONTEXT = 65536
+CONTEXT_CHOICES: tuple[int, ...] = (
+    0, 32768, 65536, 131072, 262144, 393216, 524288, 786432, NATIVE_MAX_CONTEXT,
+)
+KV_CACHE_CHOICES: tuple[str, ...] = ("auto", "q8_0/q4_0", "q4_0/q4_0", "q8_0/q8_0", "f16/f16")
+DRAFT_SAMPLING_MODES: tuple[str, ...] = ("probabilistic", "greedy")
+MAX_SLOTS = 4
+MAX_DRAFT_TOKENS = 15
+MAX_RAM_CACHE_GIB = 128
+AGENT_IDS: tuple[str, ...] = ("t3code", "opencode", "pi", "deepseek", "copilot")
+DEFAULT_AGENTS: tuple[str, ...] = ("t3code", "opencode", "pi")
+LOCAL_HOST = "127.0.0.1"
+ANY_HOST = "0.0.0.0"
+KEY_FILE = "api-key"
+API_KEY_PATTERN = re.compile(r"[A-Za-z0-9._~+/=-]{8,128}")
 
 LLAMA_CPP_TAG = "b12905"
 LLAMA_CPP_WIN_VULKAN_ASSET = f"llama-{LLAMA_CPP_TAG}-bin-win-vulkan-x64.zip"
@@ -165,17 +184,20 @@ KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
     ("q4_0", "q4_0"): 9_600,
 }
 
-# DFlash2 adds a 5-layer block-diffusion draft context whose KV cache also scales with n_ctx
-# (calibrated against live RTX 5090 WDDM dedicated + shared VRAM measurements at 131K and 262K).
+# DFlash2 adds a 5-layer block-diffusion draft context (1 global + 4 SWA-2048 layers).
+# With --spec-draft-type-k/v matching target KV quantization, live RTX 5090 measurements are:
+#   q8_0/q4_0 @ 262K -> 4.64 GiB total KV (~19,000 B/tok target+draft)
+#   q4_0/q4_0 @ 524K -> 6.29 GiB total KV (~12,900 B/tok target+draft)
 DFLASH2_KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
-    ("f16", "f16"): 18_400,
-    ("q8_0", "q8_0"): 9_600,
-    ("q8_0", "q4_0"): 7_400,
-    ("q4_0", "q4_0"): 5_200,
+    ("f16", "f16"): 8_200,
+    ("q8_0", "q8_0"): 6_800,
+    ("q8_0", "q4_0"): 5_400,
+    ("q4_0", "q4_0"): 3_300,
 }
 
 RUNTIME_BASE_GIB = 1.25  # CUDA/Vulkan runtime + inkling2_loop compute buffer at b=2048 / ub=512
 DRAFTER_RUNTIME_GIB = 0.25
+EXTRA_SLOT_RUNTIME_GIB = 0.35  # Extra recurrent/SWA scratch per additional parallel slot (--kv-unified)
 VISION_RUNTIME_GIB = 0.72  # mmproj-F16 (~0.60 GiB) + vision scratch
 OS_HEADROOM_WIN_GIB = 0.85  # Keep safe Windows headroom to prevent WDDM shared-RAM paging
 OS_HEADROOM_LINUX_GIB = 0.45
@@ -678,16 +700,42 @@ def _has_dflash2(preset_name: str) -> bool:
     return "dflash" in spec.lower()
 
 
+def parse_kv_cache(kv_cache: str, preset_name: str) -> tuple[str, str]:
+    """Resolve 'auto' or 'q8_0/q4_0' into a (kv_k, kv_v) tuple."""
+    if kv_cache and kv_cache != "auto" and "/" in kv_cache:
+        k, v = kv_cache.split("/", 1)
+        if (k, v) in KV_BYTES_PER_TOKEN:
+            return k, v
+    preset = PRESETS[preset_name]
+    return preset["kv_k"], preset["kv_v"]
+
+
+def compute_subagent_context(pool_context: int, slots: int, main_first: bool) -> tuple[int, bool]:
+    """Subagent context budget when 'main session first' is active with >= 2 unified slots.
+
+    Returns (subagent_context, fits_beside_full_main).
+    """
+    if not main_first or slots <= 1 or pool_context <= 0:
+        return 0, False
+    # Unified KV pool shares pool_context across active slots. Advertise half the pool (rounded
+    # to 8K, at least 64K, capped at 256K unless pool > 512K) so subagents leave room for the main session.
+    half = (pool_context // 2 // FIT_STEP) * FIT_STEP
+    sub_ctx = min(pool_context, max(MIN_SUBAGENT_CONTEXT, half))
+    fits = pool_context >= MIN_SUBAGENT_CONTEXT * 2
+    return sub_ctx, fits
+
+
 def kv_bytes_per_token(kv_k: str, kv_v: str, *, dflash2: bool = False) -> int:
     base = KV_BYTES_PER_TOKEN.get((kv_k, kv_v), 17_600)
     if dflash2:
-        base += DFLASH2_KV_BYTES_PER_TOKEN.get((kv_k, kv_v), 9_600)
+        base += DFLASH2_KV_BYTES_PER_TOKEN.get((kv_k, kv_v), 6_800)
     return base
 
 
-def estimate_kv_gib(context: int, kv_k: str, kv_v: str, max_seqs: int = 1, *, dflash2: bool = False) -> float:
+def estimate_kv_gib(context: int, kv_k: str, kv_v: str, max_seqs: int = 1, *, dflash2: bool = False, unified: bool = True) -> float:
     bpt = kv_bytes_per_token(kv_k, kv_v, dflash2=dflash2)
-    return (context * max_seqs * bpt) / (1024 ** 3)
+    mult = 1 if unified else max(1, max_seqs)
+    return (context * mult * bpt) / (1024 ** 3)
 
 
 def fit_context(
@@ -696,30 +744,34 @@ def fit_context(
     max_context: int | None = None,
     vision: bool = False,
     os_headroom_gib: float | None = None,
+    kv_override: tuple[str, str] | None = None,
+    slots: int = 1,
+    spec_enabled: bool = True,
 ) -> dict | None:
     """Compute the largest safe context window without triggering OS GPU paging."""
     preset = PRESETS[preset_name]
-    target_ctx = max_context or preset["context"]
+    target_ctx = min(NATIVE_MAX_CONTEXT, max_context or preset["context"])
     headroom = os_headroom_gib
     if headroom is None:
         headroom = OS_HEADROOM_WIN_GIB if os.name == "nt" else OS_HEADROOM_LINUX_GIB
-    fixed_gib = preset_weights_gib(preset_name, vision=vision)
+    extra_slots = max(0, int(slots) - 1)
+    fixed_gib = preset_weights_gib(preset_name, vision=vision) + extra_slots * EXTRA_SLOT_RUNTIME_GIB
     available_for_kv = free_mib / 1024.0 - fixed_gib - headroom
     if available_for_kv <= 0:
         return None
-    kv_k, kv_v = preset["kv_k"], preset["kv_v"]
-    dflash2 = _has_dflash2(preset_name)
+    kv_k, kv_v = kv_override if kv_override else (preset["kv_k"], preset["kv_v"])
+    dflash2 = spec_enabled and _has_dflash2(preset_name)
     bpt = kv_bytes_per_token(kv_k, kv_v, dflash2=dflash2)
-    max_seqs = preset.get("max_seqs", 1)
-    raw_tokens = int((available_for_kv * (1024 ** 3)) / (bpt * max_seqs * 1.05))
+    # With --kv-unified (enabled whenever slots > 1), --ctx-size is the shared total KV pool.
+    raw_tokens = int((available_for_kv * (1024 ** 3)) / (bpt * 1.05))
     fitted = min(target_ctx, (raw_tokens // FIT_STEP) * FIT_STEP)
     if fitted < MIN_FIT_CONTEXT:
-        if (kv_k, kv_v) != ("q4_0", "q4_0"):
+        if (kv_k, kv_v) != ("q4_0", "q4_0") and kv_override is None:
             bpt_q4 = kv_bytes_per_token("q4_0", "q4_0", dflash2=dflash2)
-            raw_q4 = int((available_for_kv * (1024 ** 3)) / (bpt_q4 * max_seqs * 1.05))
+            raw_q4 = int((available_for_kv * (1024 ** 3)) / (bpt_q4 * 1.05))
             fitted_q4 = min(target_ctx, (raw_q4 // FIT_STEP) * FIT_STEP)
             if fitted_q4 >= MIN_FIT_CONTEXT:
-                kv_gib = estimate_kv_gib(fitted_q4, "q4_0", "q4_0", max_seqs, dflash2=dflash2)
+                kv_gib = estimate_kv_gib(fitted_q4, "q4_0", "q4_0", dflash2=dflash2)
                 return {
                     "context": fitted_q4,
                     "kv_gib": round(kv_gib, 2),
@@ -730,7 +782,7 @@ def fit_context(
                     "kv_downgraded": True,
                 }
         return None
-    kv_gib = estimate_kv_gib(fitted, kv_k, kv_v, max_seqs, dflash2=dflash2)
+    kv_gib = estimate_kv_gib(fitted, kv_k, kv_v, dflash2=dflash2)
     return {
         "context": fitted,
         "kv_gib": round(kv_gib, 2),
@@ -919,31 +971,74 @@ class Config:
     preset: str = "iq3-dflash2"
     preset_explicit: bool = False
     backend: str = "auto"  # "auto" | "cuda" | "vulkan" | "rocm"
+    api_host: str = LOCAL_HOST  # "127.0.0.1", "0.0.0.0", or one local IPv4 address
+    api_key: str = ""
     api_port: int = 8001
     station_port: int = 8011
-    lan: bool = False
+    lan: bool = False  # legacy shorthand for api_host="0.0.0.0"
     autostart: bool = True
     close_action: str = "stop"  # "stop" | "keep"
     gpu_match: str = ""  # empty: auto-pick strongest discrete GPU (e.g. RTX 5090 or RX 6800 XT)
+    context_size: int = 0  # 0 = preset default; else explicit target up to 1,048,576 (1M native)
+    kv_cache: str = "auto"  # "auto" | "q8_0/q4_0" | "q4_0/q4_0" | "q8_0/q8_0" | "f16/f16"
+    slots: int = 1  # 1..4 concurrent requests sharing the unified KV pool
+    main_first: bool = False  # Expose inkling-2-mini-subagent with subagent context budget when slots >= 2
     reasoning_effort: str = "medium"
+    draft_tokens: int = 0  # 0 = preset default (7 for DFlash2, 5 for DSpark); else 1..15
+    draft_sampling: str = "probabilistic"  # "probabilistic" (faster reasoning) | "greedy"
     vision: bool = False
     spec_enabled: bool = True
     fit_context: bool = True
     register_clients: bool = True
+    agents: list[str] = field(default_factory=lambda: list(DEFAULT_AGENTS))
     open_window: bool = True
-    cache_ram_mib: int = 8192
+    ram_cache_gib: int = 8  # Host-RAM prefix cache in GiB (0 = off, up to 128)
+    cache_ram_mib: int = 8192  # Legacy MiB setting; synced with ram_cache_gib
     ctx_checkpoints: int = 16
     checkpoint_min_step: int = 8192
     llama_server_bin: str = ""
     models_dir: str = ""
     extra_args: str = ""
+    extra_env: str = ""
     mock: bool = False
     config_path: str = ""
     extra: dict = field(default_factory=dict)
 
     @property
+    def bind_host(self) -> str:
+        if self.api_host and self.api_host != LOCAL_HOST:
+            return self.api_host
+        return ANY_HOST if self.lan else LOCAL_HOST
+
+    @property
+    def shared(self) -> bool:
+        return self.bind_host != LOCAL_HOST
+
+    @property
     def api_base_url(self) -> str:
-        return f"http://127.0.0.1:{self.api_port}/v1"
+        host = LOCAL_HOST if self.bind_host in (LOCAL_HOST, ANY_HOST) else self.bind_host
+        return f"http://{host}:{self.api_port}/v1"
+
+    @property
+    def effective_cache_ram_mib(self) -> int:
+        return max(0, int(self.ram_cache_gib)) * 1024
+
+    @property
+    def key_file_path(self) -> Path:
+        return data_dir() / KEY_FILE
+
+    def effective_kv(self, preset_name: str | None = None) -> tuple[str, str]:
+        return parse_kv_cache(self.kv_cache, preset_name or self.preset)
+
+    def effective_target_context(self, preset_name: str | None = None) -> int:
+        if self.context_size and self.context_size >= MIN_FIT_CONTEXT:
+            return min(NATIVE_MAX_CONTEXT, int(self.context_size))
+        return PRESETS[preset_name or self.preset]["context"]
+
+    def effective_draft_tokens(self, preset_name: str | None = None) -> int:
+        if self.draft_tokens and self.draft_tokens > 0:
+            return min(MAX_DRAFT_TOKENS, int(self.draft_tokens))
+        return int(PRESETS[preset_name or self.preset].get("draft_n_max") or 7)
 
     def resolved_work_dir(self) -> Path:
         if installer.is_packaged():
@@ -967,6 +1062,26 @@ class Config:
             raise ValueError("close_action must be 'stop' or 'keep'")
         if self.reasoning_effort not in VALID_REASONING_EFFORTS:
             raise ValueError(f"reasoning_effort must be one of {VALID_REASONING_EFFORTS}")
+        if self.kv_cache not in KV_CACHE_CHOICES:
+            raise ValueError(f"kv_cache must be one of {KV_CACHE_CHOICES}")
+        if self.draft_sampling not in DRAFT_SAMPLING_MODES:
+            raise ValueError(f"draft_sampling must be one of {DRAFT_SAMPLING_MODES}")
+        if self.context_size != 0 and not (MIN_FIT_CONTEXT <= self.context_size <= NATIVE_MAX_CONTEXT):
+            raise ValueError(f"context_size must be 0 or between {MIN_FIT_CONTEXT} and {NATIVE_MAX_CONTEXT}")
+        if not 1 <= self.slots <= MAX_SLOTS:
+            raise ValueError(f"slots must be between 1 and {MAX_SLOTS}")
+        if not 0 <= self.draft_tokens <= MAX_DRAFT_TOKENS:
+            raise ValueError(f"draft_tokens must be between 0 and {MAX_DRAFT_TOKENS}")
+        if not 0 <= self.ram_cache_gib <= MAX_RAM_CACHE_GIB:
+            raise ValueError(f"ram_cache_gib must be between 0 and {MAX_RAM_CACHE_GIB}")
+        try:
+            ipaddress.IPv4Address(self.api_host or LOCAL_HOST)
+        except ValueError as exc:
+            raise ValueError(f"Invalid api_host: {self.api_host}") from exc
+        if self.api_key and not API_KEY_PATTERN.fullmatch(self.api_key):
+            raise ValueError("Invalid api_key format")
+        if any(a not in AGENT_IDS for a in self.agents):
+            raise ValueError(f"agents must be a subset of {AGENT_IDS}")
         for name in ("api_port", "station_port"):
             port = getattr(self, name)
             if not isinstance(port, int) or not 1 <= port <= 65535:
@@ -1000,24 +1115,35 @@ def resource_path(name: str) -> Path:
 _FILE_KEYS = {
     "preset": str,
     "backend": str,
+    "api_host": str,
+    "api_key": str,
     "api_port": int,
     "station_port": int,
     "lan": bool,
     "autostart": bool,
     "close_action": str,
     "gpu_match": str,
+    "context_size": int,
+    "kv_cache": str,
+    "slots": int,
+    "main_first": bool,
     "reasoning_effort": str,
+    "draft_tokens": int,
+    "draft_sampling": str,
     "vision": bool,
     "spec_enabled": bool,
     "fit_context": bool,
     "register_clients": bool,
+    "agents": list,
     "open_window": bool,
+    "ram_cache_gib": int,
     "cache_ram_mib": int,
     "ctx_checkpoints": int,
     "checkpoint_min_step": int,
     "llama_server_bin": str,
     "models_dir": str,
     "extra_args": str,
+    "extra_env": str,
 }
 
 
@@ -1025,8 +1151,8 @@ def settings_path() -> Path:
     return data_dir() / CONFIG_NAME
 
 
-def save_settings(values: dict) -> Path:
-    path = settings_path()
+def save_settings(values: dict, path: Path | None = None) -> Path:
+    path = path or settings_path()
     current: dict = {}
     if path.is_file():
         with path.open("r", encoding="utf-8-sig") as handle:
@@ -1034,6 +1160,7 @@ def save_settings(values: dict) -> Path:
         if isinstance(loaded, dict):
             current = loaded
     current.update(values)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -1060,6 +1187,12 @@ def load_config(explicit_path: str | None = None, overrides: dict | None = None)
         if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
             raise ValueError(f"{path}: '{key}' has the wrong type")
         setattr(config, key, value)
+    if "ram_cache_gib" not in file_values and "cache_ram_mib" in file_values:
+        config.ram_cache_gib = max(0, min(MAX_RAM_CACHE_GIB, int(file_values["cache_ram_mib"]) // 1024))
+    if file_values.get("register_clients") is False and "agents" not in file_values:
+        config.agents, config.register_clients = [], True
+    if "api_host" not in file_values and file_values.get("lan"):
+        config.api_host = ANY_HOST
     if "preset" in file_values:
         config.preset_explicit = True
     for key, value in (overrides or {}).items():
@@ -1067,5 +1200,10 @@ def load_config(explicit_path: str | None = None, overrides: dict | None = None)
             setattr(config, key, value)
             if key == "preset":
                 config.preset_explicit = True
+            elif key == "lan" and value and not (overrides or {}).get("api_host"):
+                config.api_host = ANY_HOST
+            elif key == "ram_cache_gib":
+                config.cache_ram_mib = int(value) * 1024
+    config.cache_ram_mib = config.effective_cache_ram_mib
     config.validate()
     return config

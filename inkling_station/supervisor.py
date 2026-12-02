@@ -23,9 +23,12 @@ from . import clients, gpu, provision
 from .config import (
     ARTIFACTS,
     LLAMA_CPP_TAG,
+    LOCAL_HOST,
     MODEL_ID,
     PRESETS,
+    SUBAGENT_MODEL_ID,
     Config,
+    compute_subagent_context,
     fit_context,
     preset_weights_gib,
     resolve_backend,
@@ -92,8 +95,11 @@ def describe_exit_code(code: int, backend: str, output_lines: int = 0) -> str:
     return f"llama-server exited with code {code}."
 
 
-def http_get(url: str, timeout: float = 2.0) -> tuple[int, bytes]:
-    request = urllib.request.Request(url, headers={"Accept": "*/*"})
+def http_get(url: str, timeout: float = 2.0, api_key: str = "") -> tuple[int, bytes]:
+    headers = {"Accept": "*/*"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(url, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(request, timeout=timeout) as response:
@@ -242,19 +248,26 @@ def build_command(
     models_dir = config.resolved_models_dir()
     target_path = models_dir / ARTIFACTS[preset["target"]]["local"]
 
-    host = "0.0.0.0" if config.lan else "127.0.0.1"
+    host = config.bind_host
+    slots = max(1, int(config.slots))
+    aliases = f"{MODEL_ID},{SUBAGENT_MODEL_ID}" if (config.main_first and slots > 1) else MODEL_ID
     cmd: list[str] = [
         str(server_bin),
         "--model", str(target_path),
-        "--alias", MODEL_ID,
+        "--alias", aliases,
         "--host", host,
         "--port", str(config.api_port),
         "--ctx-size", str(context),
-        "--parallel", str(preset["max_seqs"]),
+        "--parallel", str(slots),
         "--n-gpu-layers", "99",
         "--split-mode", "none",
         "--main-gpu", "0",
     ]
+    if slots > 1:
+        # Share one unified KV pool across concurrent slots / subagents instead of statically splitting context
+        cmd += ["--kv-unified"]
+    if config.api_key:
+        cmd += ["--api-key-file", str(config.key_file_path)]
     if device_id:
         cmd += ["--device", device_id]
     cmd += [
@@ -264,15 +277,16 @@ def build_command(
         "--batch-size", str(preset["batch_size"]),
         "--ubatch-size", str(preset["ubatch_size"]),
         # Host-RAM prefix cache and SWA-1024 checkpoints for fast warm tool turns
-        "--cache-ram", str(config.cache_ram_mib),
+        "--cache-ram", str(config.effective_cache_ram_mib),
         "--ctx-checkpoints", str(config.ctx_checkpoints),
         "--checkpoint-min-step", str(config.checkpoint_min_step),
-        # Inkling 2 Mini template, reasoning and GPU-side sampling (--backend-sampling + top-k 64
-        # eliminates 200K-vocab CPU sort stalls during DFlash2 verification rounds)
+        # Inkling 2 Mini template, reasoning and optimized sampling:
+        # --backend-sampling + minimal sampler chain avoids 200K-vocab CPU penalty/DRY passes
         "--jinja",
         "--reasoning", "on",
         "--reasoning-effort", config.reasoning_effort,
         "--backend-sampling",
+        "--samplers", "top_k;top_p;temperature",
         "--temp", "1.0",
         "--top-p", "0.95",
         "--top-k", "64",
@@ -286,6 +300,7 @@ def build_command(
         cmd += ["--mmproj", str(mmproj_path)]
 
     if config.spec_enabled and preset.get("spec_type"):
+        draft_max = config.effective_draft_tokens(preset_name)
         cmd += ["--spec-type", preset["spec_type"]]
         drafter_key = preset.get("drafter")
         if drafter_key:
@@ -293,11 +308,14 @@ def build_command(
             cmd += [
                 "--spec-draft-model", str(drafter_path),
                 "--n-gpu-layers-draft", "99",
-                "--spec-draft-n-max", str(preset["draft_n_max"]),
+                "--spec-draft-type-k", kv_k,
+                "--spec-draft-type-v", kv_v,
+                "--spec-draft-n-max", str(draft_max),
                 "--spec-draft-n-min", "0",
+                "--spec-draft-sampling", config.draft_sampling,
             ]
-        elif preset.get("draft_n_max"):
-            cmd += ["--spec-draft-n-max", str(preset["draft_n_max"])]
+        elif draft_max:
+            cmd += ["--spec-draft-n-max", str(draft_max)]
 
     if config.extra_args.strip():
         cmd += shlex.split(config.extra_args.strip())
@@ -317,6 +335,12 @@ def build_command(
         env.setdefault("VK_LOADER_LAYERS_DISABLE", "~implicit~")
     elif resolved_backend == "rocm" and sys.platform != "win32":
         env.setdefault("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    if config.extra_env.strip():
+        for pair in config.extra_env.strip().split():
+            if "=" in pair:
+                k, v = pair.split("=", 1)
+                if k:
+                    env[k] = v
     return cmd, env
 
 
@@ -330,9 +354,12 @@ class Supervisor:
         self.preset = config.preset
         self.backend = "vulkan" if config.backend == "auto" else config.backend
         self.gpu_label = ""
-        self.context = PRESETS[config.preset]["context"]
-        self.kv_k = PRESETS[config.preset]["kv_k"]
-        self.kv_v = PRESETS[config.preset]["kv_v"]
+        self.context = config.effective_target_context(config.preset)
+        self.kv_k, self.kv_v = config.effective_kv(config.preset)
+        self.slots = config.slots
+        self.subagent_context = 0
+        self.subagent_fits = False
+        self.before_start = None
         self.fit_info: dict | None = None
         self.last_command: list[str] = []
         self.message = ""
@@ -440,6 +467,9 @@ class Supervisor:
                 "context": self.context,
                 "kv_k": self.kv_k,
                 "kv_v": self.kv_v,
+                "slots": self.slots,
+                "subagent_context": self.subagent_context,
+                "subagent_fits": self.subagent_fits,
                 "fit": self.fit_info,
                 "message": self.message,
                 "error": self.error,
@@ -506,6 +536,12 @@ class Supervisor:
             vision=self.config.vision,
             write=write and self.config.register_clients,
             gpu_label=self.gpu_label,
+            slots=self.slots,
+            api_key=self.config.api_key,
+            key_file=self.config.key_file_path,
+            subagent=self.subagent_context,
+            reasoning_effort=self.config.reasoning_effort,
+            agents=self.config.agents,
         )
         with self._lock:
             self.clients = report
@@ -513,7 +549,12 @@ class Supervisor:
 
     def check_external(self) -> bool:
         try:
-            status, _ = http_get(f"http://127.0.0.1:{self.config.api_port}/health", timeout=1.2)
+            host = LOCAL_HOST if self.config.bind_host in (LOCAL_HOST, "0.0.0.0") else self.config.bind_host
+            status, _ = http_get(
+                f"http://{host}:{self.config.api_port}/health",
+                timeout=1.2,
+                api_key=self.config.api_key,
+            )
             if status == 200:
                 with self._lock:
                     self.state = "ready"
@@ -590,6 +631,8 @@ class Supervisor:
         self.log.add(f"ERROR: {title}: {detail}", "error")
 
     def _run_start(self, force: bool = False) -> None:
+        if self.before_start is not None:
+            self.before_start()
         preset_name = self.preset
         preset = PRESETS[preset_name]
         checks: list[dict] = []
@@ -648,14 +691,24 @@ class Supervisor:
             return
 
         # 4. VRAM context fitting (prevents Windows WDDM GPU paging)
-        chosen_ctx = preset["context"]
-        chosen_k = preset["kv_k"]
-        chosen_v = preset["kv_v"]
+        target_ctx = self.config.effective_target_context(preset_name)
+        chosen_ctx = target_ctx
+        chosen_k, chosen_v = self.config.effective_kv(preset_name)
+        kv_override = None if self.config.kv_cache == "auto" else (chosen_k, chosen_v)
+        slots = max(1, int(self.config.slots))
         fit_result = None
         if self.config.fit_context and card and card.get("mem_free") is not None:
             free_mib = float(card["mem_free"])
             total_mib = float(card.get("mem_total") or 0)
-            fit_result = fit_context(free_mib, preset_name, vision=self.config.vision)
+            fit_result = fit_context(
+                free_mib,
+                preset_name,
+                max_context=target_ctx,
+                vision=self.config.vision,
+                kv_override=kv_override,
+                slots=slots,
+                spec_enabled=self.config.spec_enabled,
+            )
             if fit_result is None:
                 hogs = gpu.gpu_processes(max_mib=total_mib or 32768)
                 min_gib = preset_weights_gib(preset_name, vision=self.config.vision) + 0.9
@@ -680,13 +733,16 @@ class Supervisor:
                     "ok": True,
                     "detail": f"{free_mib / 1024:.1f} GiB free on {card['name']} → {chosen_ctx:,} tokens ({chosen_k}/{chosen_v} KV)",
                 })
-                if chosen_ctx < preset["context"]:
+                if chosen_ctx < target_ctx:
                     self.warnings.append(
-                        f"Context reduced from {preset['context']:,} to {chosen_ctx:,} tokens "
+                        f"Context reduced from {target_ctx:,} to {chosen_ctx:,} tokens "
                         f"({free_mib / 1024:.1f} GiB free) to avoid Windows GPU paging."
                     )
                 if fit_result.get("kv_downgraded"):
                     self.warnings.append("KV cache lowered to q4_0/q4_0 so the model stays fully in VRAM.")
+
+        sub_ctx, sub_fits = compute_subagent_context(chosen_ctx, slots, self.config.main_first)
+        clients.write_key_file(self.config.key_file_path, self.config.api_key)
 
         server_bin = Path(install["llama_server"])
         device_id = resolve_ggml_device(server_bin, card, backend)
@@ -707,6 +763,9 @@ class Supervisor:
             self.context = chosen_ctx
             self.kv_k = chosen_k
             self.kv_v = chosen_v
+            self.slots = slots
+            self.subagent_context = sub_ctx
+            self.subagent_fits = sub_fits
             self.fit_info = fit_result
             self.last_command = cmd
             self.facts["kv_tokens"] = chosen_ctx
@@ -715,8 +774,10 @@ class Supervisor:
         self._enter_phase(1)
 
         gpu_note = f", GPU #{gpu_idx} ({card['name']})" if (card and gpu_idx is not None) else (f", {card['name']}" if card else "")
+        slot_note = f", {slots} unified slots" if slots > 1 else ""
+        sub_note = f", subagents up to {sub_ctx:,} tokens ({SUBAGENT_MODEL_ID})" if sub_ctx else ""
         self.log.add(
-            f"=== Starting llama-server ({preset['label']}, {backend}{gpu_note}, context {chosen_ctx:,}, KV {chosen_k}/{chosen_v})",
+            f"=== Starting llama-server ({preset['label']}, {backend}{gpu_note}, context {chosen_ctx:,}, KV {chosen_k}/{chosen_v}{slot_note}{sub_note})",
             "step",
         )
         self.log.add("--- Command: " + " ".join(cmd), "info")

@@ -290,6 +290,85 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
 .warnline svg { width: 16px; height: 16px; flex: none; color: var(--warn); margin-top: 2px; }
 .banner { display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--bad); color: var(--bad); background: var(--panel); }
 .mock { color: var(--warn); border: 1px solid var(--warn); border-radius: 6px; padding: 1px 7px; font-size: 12px; }
+/* ---- settings modal (matching Qwen Station) ---- */
+dialog.sheet { width: min(900px, calc(100vw - 32px)); height: min(780px, calc(100vh - 40px)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink); box-shadow: 0 24px 60px rgba(0, 0, 0, .45); overflow: hidden; }
+dialog.sheet[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
+.sheet-head { padding: 15px 24px 14px; border-bottom: 1px solid var(--line); }
+.sheet-head h2 { font: 600 21px/1.1 var(--display); font-stretch: 88%; outline: none; }
+.sheet-main { display: grid; grid-template-columns: 228px minmax(0, 1fr); min-height: 0; }
+.sheet-nav { display: flex; flex-direction: column; gap: 2px; padding: 10px; background: var(--bg); border-right: 1px solid var(--line); min-height: 0; overflow: auto; }
+.sheet-nav button { display: grid; gap: 1px; text-align: left; border: 0; background: none; border-radius: 8px; padding: 9px 12px 10px; cursor: pointer; }
+.sheet-nav button b { font: 600 14.5px var(--display); letter-spacing: .01em; }
+.sheet-nav button span { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-nav button:hover { background: var(--panel-2); }
+.sheet-nav button[aria-selected="true"] { background: var(--panel); box-shadow: inset 3px 0 0 var(--data); }
+.sheet-nav button[aria-selected="true"] span { color: var(--ink-2); }
+.sheet-nav .where { margin-top: auto; padding: 14px 12px 4px; color: var(--ink-3); font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.sheet-pane { overflow: auto; padding: 20px 26px 24px; }
+.sheet-pane h3 { margin: 0; font: 600 17px var(--display); letter-spacing: .01em; }
+.sheet-pane .lead { color: var(--ink-2); font-size: 13px; margin: 3px 0 12px; max-width: 62ch; }
+.sheet input[type="text"], .sheet input[type="number"], .sheet select { height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); padding: 0 10px; font: 13.5px var(--mono); }
+.sheet input.short { width: 112px; }
+.options { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.option { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 9px 14px; cursor: pointer; }
+.option + .option { border-top: 1px solid var(--line); }
+.option:has(input:checked) { background: var(--data-soft); }
+.option:hover:not(:has(input:checked)) { background: var(--panel-2); }
+.option b { display: block; font-weight: 600; }
+.option small, .row small { display: block; color: var(--ink-2); font-size: 12.5px; }
+.option input[type="radio"] { margin: 0; width: 16px; height: 16px; accent-color: var(--data); }
+.option code { font: 13.5px var(--mono); color: var(--ink-2); }
+.option:has(input:checked) code { color: var(--ink); }
+.option select { max-width: 250px; }
+.under { margin-top: 8px; }
+.under input { width: 100%; }
+.note { color: var(--ink-3); font-size: 12.5px; margin-top: 8px; }
+.rows { margin-top: 16px; border-top: 1px solid var(--line); }
+.rows.first { margin-top: 0; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 22px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.row > div:first-child > label, .row > div:first-child > b { font-weight: 600; }
+.row small { margin-top: 2px; max-width: 56ch; }
+.row small.state { margin-top: 5px; color: var(--data); }
+.row small.state[data-s="ok"] { color: var(--good); }
+.row small.state[data-s="warn"], .row small.state[data-s="outdated"], .row small.state[data-s="missing"] { color: var(--warn); }
+.row small.state[data-s="error"] { color: var(--bad); }
+.row.wide { grid-template-columns: minmax(0, 1fr); }
+.row .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row .line input[type="text"] { flex: 1; min-width: 0; }
+.sheet .err, .field .err { grid-column: 1 / -1; color: var(--bad); font-size: 12.5px; margin: 6px 0 0; }
+.row .err { margin: 0; }
+[data-invalid] input, [data-invalid] select { border-color: var(--bad) !important; }
+.switch { appearance: none; -webkit-appearance: none; position: relative; width: 40px; height: 22px; margin: 0; border-radius: 11px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; transition: background .15s, border-color .15s; flex: none; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--ink-3); transition: transform .15s, background .15s; }
+.switch:checked { background: var(--data); border-color: var(--data); }
+.switch:checked::after { transform: translateX(18px); background: var(--panel); }
+.switch:disabled { opacity: .45; cursor: not-allowed; }
+.pick label { position: relative; cursor: pointer; }
+.pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.pick span { display: block; padding: 6px 12px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.pick input:checked + span { background: var(--panel-2); color: var(--ink); font-weight: 600; }
+.pick input:focus-visible + span { outline: 2px solid var(--data); outline-offset: -2px; }
+#keyText { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+#keyText code { font: 13px var(--mono); color: var(--ink); }
+.fresh { grid-column: 1 / -1; padding: 10px 12px; border: 1px solid var(--data); border-radius: 10px; background: var(--data-soft); }
+.fresh code { flex: 1; min-width: 0; font: 13.5px var(--mono); overflow-wrap: anywhere; user-select: all; }
+.fresh p { color: var(--ink-2); font-size: 12.5px; margin-top: 6px; }
+.caution { display: flex; gap: 9px; margin-top: 14px; padding: 9px 13px; border: 1px solid var(--warn); border-radius: 10px; font-size: 13px; }
+.caution svg { width: 16px; height: 16px; flex: none; color: var(--warn); margin-top: 2px; }
+.connect { margin-top: 16px; padding: 12px 14px 4px; border: 1px dashed var(--line); border-radius: 10px; }
+.connect h4 { margin: 0 0 6px; font: 600 14px var(--display); }
+.connect dl { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 16px; font-size: 13px; }
+.connect dt { color: var(--ink-2); padding: 5px 0; }
+.connect dd { margin: 0; padding: 5px 0; min-width: 0; overflow-wrap: anywhere; }
+.connect code { font: 12.5px var(--mono); color: var(--ink); user-select: all; }
+.sheet-foot { display: flex; align-items: center; gap: 10px; padding: 13px 24px; border-top: 1px solid var(--line); }
+.sheet-foot p { margin-right: auto; font-size: 13px; color: var(--ink-2); }
+.sheet-foot p[data-tone="good"] { color: var(--good); }
+.sheet-foot p[data-tone="bad"] { color: var(--bad); }
+.client small { display: block; color: var(--ink-2); font-size: 12.5px; margin-top: 2px; }
+.client small code { font: 12px var(--mono); color: var(--ink); }
+@media (max-width: 760px) { .sheet-main { grid-template-columns: 1fr; } .sheet-nav { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); } .sheet-nav .where { display: none; } }
 [hidden] { display: none !important; }
 
 @media (max-width: 1080px) { .grid { grid-template-columns: 1fr; } .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .readout .activity { max-width: none; margin-left: 0; text-align: left; } }
@@ -325,15 +404,18 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
       <span class="mock" id="mockTag" hidden>Mock server, no model</span>
       <select id="preset" aria-label="Preset"></select>
       <button class="btn primary" id="primary" type="button">Start</button>
+      <button class="btn" id="openSettings" type="button">Settings</button>
       <button class="btn" id="quit" type="button" title="Stop the model and close Inkling Station">Quit</button>
     </div>
   </header>
 
   <div class="endpoint">
     <span>API <code id="baseUrl"></code> <button class="copy" data-copy="baseUrl" type="button">Copy</button></span>
+    <span id="netUrlWrap" hidden>Network <code id="netUrl"></code> <button class="copy" data-copy="netUrl" type="button">Copy</button></span>
     <span>Model <code id="modelId"></code> <button class="copy" data-copy="modelId" type="button">Copy</button></span>
+    <span id="subModelWrap" hidden>Subagents <code id="subModelId"></code> <button class="copy" data-copy="subModelId" type="button">Copy</button></span>
     <span>Spec <code id="specTag"></code></span>
-    <span>API key: none needed. If a client asks for one, use <code>local</code>.</span>
+    <span id="apiKeyNote">API key: none needed. If a client asks for one, use <code>local</code>.</span>
   </div>
 
   <div class="warnline" id="warnline" role="status" hidden><svg aria-hidden="true"><use href="#i-warn"/></svg><span id="warnText"></span></div>
@@ -381,11 +463,12 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
     </section>
 
     <section class="panel" aria-label="Connect">
-      <h2>Connect to T3 Code</h2>
+      <h2>Connect coding agents</h2>
       <div class="clients" id="clients"></div>
+      <p class="hint" id="subagentHint" style="margin-top:12px" hidden></p>
       <ol class="how">
-        <li>In T3 Code, choose <b>OpenCode</b> or <b>Pi</b> as the provider.</li>
-        <li>Select the model <code id="slug">inkling/inkling-2-mini</code>. If Pi does not list it, open Settings, Providers, Pi and add it as a custom model with exactly this slug.</li>
+        <li>In T3 Code, choose <b>OpenCode</b> or <b>Pi</b> as the provider, then select <code id="slug">inkling/inkling-2-mini</code>.</li>
+        <li>Toggle coding agents, subagents, context size (up to 1M), KV cache, and API access anytime under <b>Settings</b>.</li>
         <li>Reasoning effort supports all 7 native levels: <code>none</code>, <code>minimal</code>, <code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code> and <code>max</code>.</li>
       </ol>
     </section>
@@ -396,6 +479,218 @@ ol.how code { font: 12.5px var(--mono); color: var(--ink); }
     </section>
   </main>
 </div>
+
+<dialog class="sheet" id="settings" aria-labelledby="settingsTitle">
+  <div class="sheet-head"><h2 id="settingsTitle" tabindex="-1" autofocus>Settings</h2></div>
+  <div class="sheet-main">
+    <div class="sheet-nav" role="tablist" aria-orientation="vertical" aria-label="Areas">
+      <button type="button" role="tab" id="tab-api" data-tab="api" aria-controls="pane-api"><b>API</b><span id="sumApi"></span></button>
+      <button type="button" role="tab" id="tab-model" data-tab="model" aria-controls="pane-model"><b>Model</b><span id="sumModel"></span></button>
+      <button type="button" role="tab" id="tab-agents" data-tab="agents" aria-controls="pane-agents"><b>Coding agents</b><span id="sumAgents"></span></button>
+      <button type="button" role="tab" id="tab-app" data-tab="app" aria-controls="pane-app"><b>Window and app</b><span id="sumApp"></span></button>
+      <button type="button" role="tab" id="tab-lab" data-tab="lab" aria-controls="pane-lab"><b>Experiments</b><span id="sumLab"></span></button>
+      <p class="where" id="settingsFile"></p>
+    </div>
+
+    <div class="sheet-pane" role="tabpanel" id="pane-api" data-pane="api" aria-labelledby="tab-api">
+      <h3 id="reachTitle">Who can reach the API</h3>
+      <p class="lead">The address llama-server listens on.</p>
+      <div data-key="api_host">
+        <div class="options" role="radiogroup" aria-labelledby="reachTitle">
+          <label class="option"><input type="radio" name="reach" value="local"><span><b>This computer only</b><small>Nothing else can connect.</small></span><code>127.0.0.1</code></label>
+          <label class="option"><input type="radio" name="reach" value="all"><span><b>Every network this computer is on</b><small>LAN, VPN and all other network interfaces.</small></span><code>0.0.0.0</code></label>
+          <label class="option"><input type="radio" name="reach" value="one"><span><b>One address of this computer</b><small>Only devices that reach this address.</small></span><select id="address" aria-label="Address of this computer"></select></label>
+        </div>
+        <div class="under" id="otherField" hidden><input id="addressOther" type="text" inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="192.168.1.20" aria-label="Another address"></div>
+        <p class="err" hidden></p>
+      </div>
+
+      <div class="rows">
+        <div class="row" data-key="api_port">
+          <div><label for="apiPort">Port</label></div>
+          <input class="short" id="apiPort" type="number" inputmode="numeric">
+          <p class="err" hidden></p>
+        </div>
+        <div class="row" data-key="api_key">
+          <div><b>API key</b><small>Clients send it as a Bearer token. Stored in a local key file and passed via <code>--api-key-file</code> (never on the command line).</small></div>
+          <div class="line">
+            <span id="keyText"></span>
+            <button class="btn" id="keyNew" type="button">Generate a key</button>
+            <button class="btn" id="keyClear" type="button">Remove</button>
+          </div>
+          <div class="fresh" id="keyFresh" hidden>
+            <div class="line"><code id="keyValue"></code><button class="btn primary" id="keyCopy" type="button">Copy</button></div>
+            <p>Copy the key now. After you save and close this dialog, it cannot be shown again.</p>
+          </div>
+          <p class="err" hidden></p>
+        </div>
+      </div>
+      <div class="caution" id="reachCaution" hidden><svg aria-hidden="true"><use href="#i-warn"/></svg><span>Shared without a key: anyone who can reach this address can use the model. Generate a key above.</span></div>
+      <div class="connect">
+        <h4>What a client needs</h4>
+        <dl id="connectList"></dl>
+      </div>
+    </div>
+
+    <div class="sheet-pane" role="tabpanel" id="pane-model" data-pane="model" aria-labelledby="tab-model" hidden>
+      <h3>Model</h3>
+      <p class="lead">Context window (up to Inkling 2 Mini&#39;s native 1,048,576 tokens), concurrent slots, subagents, KV cache and speculative decoding.</p>
+      <div class="rows first">
+        <div class="row" data-key="context_size">
+          <div>
+            <label for="contextSize">Context size</label>
+            <small>Inkling 2 Mini and DFlash2 natively support up to <b>1M (1,048,576)</b> tokens with NoPE global layers. On a 32 GB RTX 5090 with NVFP4, 262K fits comfortably with <code>q8_0/q4_0</code> KV and 512K fits in VRAM with <code>q4_0/q4_0</code> KV; 1M fits in VRAM with compact quants.</small>
+            <small class="state" id="contextEstimate"></small>
+          </div>
+          <div class="line">
+            <select id="contextSize" aria-label="Context size">
+              <option value="0">Preset default</option>
+              <option value="32768">32K (32,768)</option>
+              <option value="65536">64K (65,536)</option>
+              <option value="131072">128K (131,072)</option>
+              <option value="262144">256K (262,144)</option>
+              <option value="393216">384K (393,216)</option>
+              <option value="524288">512K (524,288)</option>
+              <option value="786432">768K (786,432)</option>
+              <option value="1048576">1M (1,048,576 · Native Max)</option>
+              <option value="custom">Custom…</option>
+            </select>
+            <input class="short" id="contextCustom" type="number" inputmode="numeric" step="8192" placeholder="262144" aria-label="Custom context size" hidden>
+          </div>
+          <p class="err" hidden></p>
+        </div>
+
+        <div class="row" data-key="kv_cache">
+          <div><label for="kvCache">KV cache (target + drafter)</label><small>Applied to both Inkling 2 Mini and DFlash2. <code>q8_0/q4_0</code> balances precision and speed; <code>q4_0/q4_0</code> cuts KV VRAM by ~32% to unlock 512K–1M context and lower long-context attention bandwidth.</small></div>
+          <select id="kvCache">
+            <option value="auto">Preset default</option>
+            <option value="q8_0/q4_0">Q8_0 / Q4_0</option>
+            <option value="q4_0/q4_0">Q4_0 / Q4_0 (max context)</option>
+            <option value="q8_0/q8_0">Q8_0 / Q8_0 (higher precision)</option>
+            <option value="f16/f16">F16 / F16 (unquantized)</option>
+          </select>
+          <p class="err" hidden></p>
+        </div>
+
+        <div class="row" data-key="slots">
+          <div><label for="slots">Requests at the same time (slots)</label><small>With 2–4 slots, <code>llama-server</code> enables <code>--kv-unified</code> so all concurrent requests and subagents dynamically share one KV pool instead of splitting context statically. Each extra slot uses ~0.35 GiB scratch VRAM.</small></div>
+          <input class="short" id="slots" type="number" inputmode="numeric">
+          <p class="err" hidden></p>
+        </div>
+
+        <div class="row" data-key="main_first">
+          <div>
+            <label for="mainFirst">Subagents (Main session first)</label>
+            <small>For coding agents that delegate parallel work to subagents. Exposes <code>inkling-2-mini-subagent</code> from the same loaded weights (zero extra VRAM) and registers it in your coding agents with a bounded context budget so subagents leave room for the main session. Needs at least 2 slots.</small>
+            <small class="state" id="mainFirstNow" hidden></small>
+          </div>
+          <input class="switch" id="mainFirst" type="checkbox" role="switch">
+        </div>
+
+        <div class="row" data-key="reasoning_effort">
+          <div><label for="reasoningEffort">Default reasoning effort</label><small>Default thinking depth when a client does not specify one. Lower levels (<code>low</code> / <code>minimal</code>) cut thinking tokens and wall-clock latency sharply.</small></div>
+          <select id="reasoningEffort">
+            <option value="none">none (thinking off)</option>
+            <option value="minimal">minimal</option>
+            <option value="low">low</option>
+            <option value="medium">medium (default)</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
+          </select>
+          <p class="err" hidden></p>
+        </div>
+
+        <div class="row" data-key="draft_sampling">
+          <div><label for="draftSampling">Speculative draft sampling</label><small><b>Probabilistic</b> uses lossless rejection sampling at target temperature — significantly higher acceptance and ~15–20% faster reasoning at temp 1.0 than <b>Greedy</b> argmax drafting.</small></div>
+          <select id="draftSampling">
+            <option value="probabilistic">Probabilistic (faster reasoning)</option>
+            <option value="greedy">Greedy (argmax)</option>
+          </select>
+          <p class="err" hidden></p>
+        </div>
+
+        <div class="row" data-key="draft_tokens">
+          <div><label for="draftTokens">Draft tokens per round</label><small>0 uses the preset default (7 for DFlash2, 5 for DSpark). DFlash2&#39;s trained block is 7 tokens (values above 7 are clamped to 7 by <code>llama.cpp</code>; DSpark supports up to 15).</small></div>
+          <input class="short" id="draftTokens" type="number" inputmode="numeric">
+          <p class="err" hidden></p>
+        </div>
+
+        <div class="row" data-key="ram_cache_gib">
+          <div><label for="ramCache">Sessions kept in RAM, in GiB</label><small>0 turns host-RAM prefix caching off (<code>--cache-ram</code>). Keeps SWA checkpoints and evicted conversation prefixes in system RAM for fast warm tool turns.</small></div>
+          <input class="short" id="ramCache" type="number" inputmode="numeric">
+          <p class="err" hidden></p>
+        </div>
+
+        <div class="row">
+          <div><label for="vision">Vision (multimodal)</label><small>Loads <code>mmproj-F16.gguf</code> (~640 MiB VRAM) so requests can include images. Downloaded automatically if not yet on disk.</small></div>
+          <input class="switch" id="vision" type="checkbox" role="switch">
+        </div>
+
+        <div class="row">
+          <div><label for="fitContext">Fit the context to the free VRAM</label><small>Automatically caps context to what fits cleanly in free GPU VRAM instead of spilling into slow OS shared memory. Turn off only if you intentionally want the exact context size above.</small></div>
+          <input class="switch" id="fitContext" type="checkbox" role="switch">
+        </div>
+
+        <div class="row">
+          <div><label for="autostart">Start the model with the app</label><small>Loads Inkling 2 Mini as soon as Inkling Station opens.</small></div>
+          <input class="switch" id="autostart" type="checkbox" role="switch">
+        </div>
+      </div>
+    </div>
+
+    <div class="sheet-pane" role="tabpanel" id="pane-agents" data-pane="agents" aria-labelledby="tab-agents" hidden>
+      <h3>Coding agents</h3>
+      <p class="lead">Inkling Station writes the model, its address, its context window (and subagent model when enabled) into the agents you switch on — immediately on Save and on every model start. Existing config entries are preserved with a backup before the first change.</p>
+      <div class="rows first" data-key="agents">
+        <div id="agentRows"></div>
+        <p class="err" hidden></p>
+      </div>
+    </div>
+
+    <div class="sheet-pane" role="tabpanel" id="pane-app" data-pane="app" aria-labelledby="tab-app" hidden>
+      <h3>Window and app</h3>
+      <p class="lead">How Inkling Station behaves on your desktop.</p>
+      <div class="rows first">
+        <div class="row" data-key="close_action">
+          <div><b id="closeTitle">When the window closes</b><small>Kept running, the model stays loaded in VRAM until you choose Quit.</small></div>
+          <div class="seg pick" role="radiogroup" aria-labelledby="closeTitle">
+            <label><input type="radio" name="closeAction" value="stop"><span>Stop the model</span></label>
+            <label><input type="radio" name="closeAction" value="keep"><span>Keep it running</span></label>
+          </div>
+        </div>
+        <div class="row" data-key="station_port">
+          <div><label for="stationPort">Port of this dashboard</label><small>Applies the next time Inkling Station starts.</small></div>
+          <input class="short" id="stationPort" type="number" inputmode="numeric">
+          <p class="err" hidden></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="sheet-pane" role="tabpanel" id="pane-lab" data-pane="lab" aria-labelledby="tab-lab" hidden>
+      <h3>Experiments</h3>
+      <p class="lead">Passed directly to <code>llama-server</code>. Leave both empty unless you are testing custom flags or backend overrides.</p>
+      <div class="rows first">
+        <div class="row wide" data-key="extra_args">
+          <div><label for="extraArgs">Extra arguments for <code>llama-server</code></label></div>
+          <div class="line"><input id="extraArgs" type="text" spellcheck="false" autocomplete="off" placeholder="--no-kv-offload --reasoning-budget 4096"></div>
+          <p class="err" hidden></p>
+        </div>
+        <div class="row wide" data-key="extra_env">
+          <div><label for="extraEnv">Extra environment for <code>llama-server</code></label></div>
+          <div class="line"><input id="extraEnv" type="text" spellcheck="false" autocomplete="off" placeholder="KEY=VALUE KEY2=VALUE2"></div>
+          <p class="err" hidden></p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="sheet-foot">
+    <p id="settingsMessage" role="status"></p>
+    <button class="btn" id="settingsCancel" type="button">Cancel</button>
+    <button class="btn primary" id="settingsRestart" type="button" hidden>Restart the model now</button>
+    <button class="btn primary" id="settingsSave" type="button">Save</button>
+  </div>
+</dialog>
 <div class="tip" id="tip" role="tooltip"></div>
 
 <script>
@@ -497,14 +792,35 @@ function render() {
   const gpuShort = s.gpu ? ` on ${s.gpu.name.replace("NVIDIA GeForce ", "").replace("AMD Radeon ", "Radeon ")}` : "";
   const build = s.station.llama_cpp_tag ? `, llama.cpp ${s.station.llama_cpp_tag} (${backend})` : "";
   const kv = `${s.model.kv_k}/${s.model.kv_v} KV`;
-  $("subtitle").textContent = `26.4B Looped MoE, ${kv}, ${nf0.format(s.model.context)} tokens of context${gpuShort}${build}`;
+  const slotsText = s.model.slots > 1 ? `, ${s.model.slots} unified slots` : "";
+  const ramText = s.model.ram_cache_gib ? `, ${nf0.format(s.model.ram_cache_gib)} GiB RAM cache` : "";
+  const subText = s.model.subagent_context ? ", subagents" : "";
+  $("subtitle").textContent = `26.4B Looped MoE, ${kv}, ${nf0.format(s.model.context)} tokens of context${slotsText}${subText}${ramText}${gpuShort}${build}`;
   $("baseUrl").textContent = s.api.base_url;
+  $("netUrlWrap").hidden = !s.api.network_url;
+  $("netUrl").textContent = s.api.network_url || "";
   $("modelId").textContent = s.api.model;
-  $("specTag").textContent = s.model.spec_type || "none";
+  $("subModelWrap").hidden = !s.model.subagent_context;
+  $("subModelId").textContent = s.api.subagent_model || "";
+  $("specTag").textContent = s.model.spec_type && s.model.spec_type !== "none"
+    ? `${s.model.spec_type} (${s.model.draft_sampling || "probabilistic"})`
+    : "none";
+  $("apiKeyNote").innerHTML = s.api.key_hint
+    ? `API key required: <code>${esc(s.api.key_hint)}</code>`
+    : `API key: none needed. If a client asks for one, use <code>local</code>.`;
   $("slug").textContent = s.api.slug || "inkling/inkling-2-mini";
+  const subHint = $("subagentHint");
+  subHint.hidden = !s.model.subagent_context;
+  subHint.innerHTML = s.model.subagent_context
+    ? `Subagents enabled: point subagents at <code>${esc(s.api.subagent_slug || s.model.subagent_id)}</code> (advertised up to ${nf0.format(s.model.subagent_context)} tokens on the shared ${nf0.format(s.model.context)}-token unified KV pool).`
+    : "";
   $("mockTag").hidden = !s.station.mock;
-  $("warnline").hidden = !s.warning;
-  $("warnText").textContent = s.warning || "";
+  const pendingNote = s.settings_pending && s.settings_pending.length
+    ? "Changed settings apply when the model starts again."
+    : "";
+  const warnCombined = [s.warning, pendingNote].filter(Boolean).join(" · ");
+  $("warnline").hidden = !warnCombined;
+  $("warnText").textContent = warnCombined;
 
   const select = $("preset");
   const catalog = s.catalog || [];
@@ -1075,16 +1391,41 @@ function renderPositions(s) {
   barChart($("posChart"), rates);
 }
 
+const AGENT_HOW = {
+  t3code: "Choose OpenCode or Pi as the provider, then the model <code>inkling/inkling-2-mini</code>.",
+  opencode: "Pick <code>Inkling Station</code> in the model list (<code>/models</code>).",
+  pi: "<code>/model</code>, then <code>inkling/inkling-2-mini</code>.",
+  deepseek: "Pick <code>Inkling Station</code> in the model selector.",
+  copilot: "In VS Code chat's model picker, under <code>Inkling Station</code>.",
+};
+const AGENT_WHAT = {
+  t3code: "T3 Code drives OpenCode and Pi: switched on, it keeps both entries up to date automatically.",
+  opencode: "The provider inkling in opencode.json, with all 7 native Inkling reasoning levels. API keys are referenced via {file:...}.",
+  pi: "The provider inkling in Pi's models.json, with supportsDeveloperRole: false for Inkling's template.",
+  deepseek: "A dedicated inkling-station provider in cordis.patch.yml, with INKLING_STATION_API_KEY in .env.",
+  copilot: "A Custom Endpoint group named Inkling Station in VS Code's chatLanguageModels.json.",
+};
+const AGENT_STATE = {
+  ok: "Entered",
+  outdated: "Entered at the next start of the model",
+  missing: "Not installed on this computer yet",
+  error: "Could not be entered",
+};
+
 function renderClients(s) {
   const entries = Object.values(s.clients || {});
   const sig = JSON.stringify(entries);
   const box = $("clients");
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
-  if (!entries.length) { box.innerHTML = `<p class="hint">${s.station.mock ? "Mock mode does not touch any client configs." : "Checked at start."}</p>`; return; }
+  const chosen = entries.filter((c) => c.selected !== false);
+  if (!chosen.length) {
+    box.innerHTML = `<p class="hint">${s.station.mock ? "Mock mode does not touch any client configs." : entries.length ? "No coding agent is switched on under Settings." : "Checked at start."}</p>`;
+    return;
+  }
   const mark = { ok: "check", error: "x", outdated: "warn", missing: "warn" };
-  box.innerHTML = entries.map((c) => `<div class="client" data-s="${esc(c.status)}">${icon(mark[c.status] || "dot")}
-    <div><b>${esc(c.client)}</b>: ${esc(c.detail)}<span>${esc(c.path)}</span></div></div>`).join("");
+  box.innerHTML = chosen.map((c) => `<div class="client" data-s="${esc(c.status)}">${icon(mark[c.status] || "dot")}
+    <div><b>${esc(c.client)}</b>: ${esc(c.detail)}${c.status === "ok" && AGENT_HOW[c.id] ? `<small>${AGENT_HOW[c.id]}</small>` : ""}<span>${esc(c.path)}</span></div></div>`).join("");
 }
 
 /* ---------- log ---------- */
@@ -1192,7 +1533,9 @@ function barChart(el, rates) {
   if (!rates.length) { el.innerHTML = `<p class="empty">No draft rounds measured yet.</p>`; return; }
   const pad = { l: 34, r: 4, t: 20, b: 22 };
   const slot = (width - pad.l - pad.r) / rates.length;
-  const bar = Math.min(46, slot - 2);
+  const bar = Math.max(2, Math.min(46, slot - (rates.length > 24 ? 1 : 2)));
+  const labelStep = rates.length > 32 ? 8 : rates.length > 16 ? 4 : 1;
+  const showVal = rates.length <= 16;
   const y = (v) => pad.t + (1 - v) * (height - pad.t - pad.b);
   let svg = "";
   for (const fraction of [0, .5, 1]) {
@@ -1200,10 +1543,10 @@ function barChart(el, rates) {
     svg += `<line x1="${pad.l}" x2="${width - pad.r}" y1="${gy}" y2="${gy}" stroke="var(--grid)" stroke-width="1"/><text x="${pad.l - 6}" y="${gy + 4}" text-anchor="end">${fraction * 100}%</text>`;
   }
   rates.forEach((rate, index) => {
-    const bx = pad.l + slot * index + (slot - bar) / 2, top = y(rate), h = Math.max(0, y(0) - top), r = Math.min(4, h);
+    const bx = pad.l + slot * index + (slot - bar) / 2, top = y(rate), h = Math.max(0, y(0) - top), r = Math.min(4, h, bar / 2);
     svg += `<path data-i="${index}" d="M${bx} ${y(0)}V${top + r}q0 ${-r} ${r} ${-r}H${bx + bar - r}q${r} 0 ${r} ${r}V${y(0)}Z" fill="var(--data)"/>`
-      + `<text x="${bx + bar / 2}" y="${top - 6}" text-anchor="middle" style="fill:var(--ink-2)">${nf0.format(rate * 100)}</text>`
-      + `<text x="${bx + bar / 2}" y="${height - 5}" text-anchor="middle">${index + 1}</text>`
+      + (showVal ? `<text x="${bx + bar / 2}" y="${top - 6}" text-anchor="middle" style="fill:var(--ink-2)">${nf0.format(rate * 100)}</text>` : "")
+      + (index === 0 || (index + 1) % labelStep === 0 || index === rates.length - 1 ? `<text x="${bx + bar / 2}" y="${height - 5}" text-anchor="middle">${index + 1}</text>` : "")
       + `<rect data-i="${index}" x="${pad.l + slot * index}" y="${pad.t}" width="${slot}" height="${height - pad.t - pad.b}" fill="transparent"/>`;
   });
   el.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Acceptance by draft position">${svg}</svg>`;
@@ -1320,11 +1663,327 @@ $("quit").addEventListener("click", async () => {
 document.addEventListener("click", (event) => {
   const button = event.target.closest("[data-copy]");
   if (!button) return;
-  navigator.clipboard.writeText($(button.dataset.copy).textContent).then(() => {
+  copyText(button, $(button.dataset.copy));
+});
+
+/* ---------- settings modal ---------- */
+const sheet = $("settings");
+let settingsData = null;
+let keyDraft;
+const LOCAL = "127.0.0.1", ANY = "0.0.0.0";
+const radio = (name) => (sheet.querySelector(`input[name="${name}"]:checked`) || {}).value;
+const setRadio = (name, value) => { for (const input of sheet.querySelectorAll(`input[name="${name}"]`)) input.checked = input.value === value; };
+
+async function copyText(button, source) {
+  try {
+    await navigator.clipboard.writeText(source.textContent);
     button.textContent = "Copied";
     setTimeout(() => { button.textContent = "Copy"; }, 1400);
-  });
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(source);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+}
+
+function showPane(name) {
+  for (const tab of sheet.querySelectorAll("[data-tab]")) {
+    const on = tab.dataset.tab === name;
+    tab.setAttribute("aria-selected", String(on));
+    tab.tabIndex = on ? 0 : -1;
+  }
+  for (const pane of sheet.querySelectorAll("[data-pane]")) pane.hidden = pane.dataset.pane !== name;
+}
+
+function chosenHost() {
+  const reach = radio("reach");
+  if (reach === "local") return LOCAL;
+  if (reach === "all") return ANY;
+  return $("address").value === "other" ? $("addressOther").value.trim() : $("address").value;
+}
+
+function chosenContext() {
+  const sel = $("contextSize").value;
+  if (sel === "custom") {
+    const raw = $("contextCustom").value.trim();
+    return /^\d+$/.test(raw) ? Number(raw) : null;
+  }
+  return Number(sel);
+}
+
+function newKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return "is-" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function chosenAgents() {
+  return [...sheet.querySelectorAll("[data-agent]")].filter((box) => box.checked).map((box) => box.dataset.agent);
+}
+
+function fmtCtxShort(n) {
+  if (!n) return "preset default";
+  return n >= 1048576 ? "1M" : `${Math.round(n / 1024)}K`;
+}
+
+function updateSettings() {
+  if (!settingsData) return;
+  const reach = radio("reach"), host = chosenHost(), port = $("apiPort").value;
+  const shared = reach !== "local", hint = settingsData.key_hint;
+  const key = keyDraft === undefined ? !!hint : !!keyDraft;
+  $("otherField").hidden = !(reach === "one" && $("address").value === "other");
+  $("reachCaution").hidden = !(shared && !key);
+  $("keyText").innerHTML = keyDraft ? "New key, not saved yet" : keyDraft === "" ? "Removed when you save"
+    : hint ? `Set: <code>${esc(hint)}</code>` : "No key";
+  $("keyNew").textContent = keyDraft ? "Generate another" : hint && keyDraft === undefined ? "Replace with a new key" : "Generate a key";
+  $("keyClear").textContent = keyDraft === undefined ? "Remove" : "Undo";
+  $("keyClear").hidden = keyDraft === undefined && !hint;
+  $("keyFresh").hidden = !keyDraft;
+  $("keyValue").textContent = keyDraft || "";
+
+  const own = reach === "one" && host ? host : LOCAL;
+  const other = reach === "all" ? settingsData.primary : reach === "one" ? host : "";
+  const url = (addr) => `<code>http://${esc(addr)}:${esc(port)}/v1</code>`;
+  const several = Number($("slots").value) > 1;
+  $("connectList").innerHTML = `<dt>On this computer</dt><dd>${url(own)}</dd>`
+    + (other ? `<dt>On other devices</dt><dd>${url(other)}</dd>` : "")
+    + `<dt>API key</dt><dd>${keyDraft ? `<code>${esc(keyDraft)}</code>` : key ? `The key you copied when generated (<code>${esc(hint)}</code>)`
+      : "None. If a client insists on one, use <code>local</code>."}</dd>`
+    + `<dt>Model</dt><dd><code>${esc(settingsData.model)}</code></dd>`
+    + ($("mainFirst").checked && several ? `<dt>Subagents</dt><dd><code>${esc(settingsData.subagent_model)}</code></dd>` : "");
+
+  $("sumApi").textContent = (reach === "local" ? "This computer only" : reach === "all" ? "All networks" : host || "One address")
+    + (key ? ", with key" : shared ? ", no key" : "");
+
+  // Context size & live KV VRAM estimate
+  const isCustomCtx = $("contextSize").value === "custom";
+  $("contextCustom").hidden = !isCustomCtx;
+  const ctxVal = chosenContext();
+  const effCtx = ctxVal && ctxVal > 0 ? ctxVal : settingsData.preset_context;
+  const kvChoice = $("kvCache").value === "auto" ? settingsData.preset_kv : $("kvCache").value;
+  const bptTarget = { "f16/f16": 32768, "q8_0/q8_0": 17600, "q8_0/q4_0": 13600, "q4_0/q4_0": 9600 }[kvChoice] || 13600;
+  const bptDraft = settingsData.preset_has_dflash2
+    ? ({ "f16/f16": 8200, "q8_0/q8_0": 6800, "q8_0/q4_0": 5400, "q4_0/q4_0": 3300 }[kvChoice] || 5400)
+    : 0;
+  const kvGib = (effCtx * (bptTarget + bptDraft)) / (1024 ** 3);
+  const slotScratch = Math.max(0, (Number($("slots").value) || 1) - 1) * 0.35;
+  $("contextEstimate").textContent = effCtx
+    ? `Estimated KV cache at ${nf0.format(effCtx)} tokens (${kvChoice}): ~${nf1.format(kvGib + slotScratch)} GiB`
+      + (settingsData.gpu_free_mib ? ` · ${nf1.format(settingsData.gpu_free_mib / 1024)} GiB currently free on ${settingsData.gpu_name || "GPU"}` : "")
+      + ($("fitContext").checked ? " (auto-fit active)" : " (exact size, auto-fit off)")
+    : "";
+
+  $("mainFirst").disabled = !several;
+  const subNow = several && $("mainFirst").checked;
+  const estSub = subNow ? Math.min(effCtx, Math.max(65536, Math.floor((effCtx / 2) / 8192) * 8192)) : 0;
+  $("mainFirstNow").hidden = !subNow;
+  $("mainFirstNow").textContent = subNow
+    ? `Main session: ${nf0.format(effCtx)} tokens · Subagents (${settingsData.subagent_model}): up to ${nf0.format(estSub)} tokens on the shared unified KV pool.`
+    : "";
+
+  const kvLabel = $("kvCache").value === "auto" ? settingsData.preset_kv : $("kvCache").value;
+  const effDraft = Number($("draftTokens").value) || settingsData.preset_draft_tokens;
+  $("sumModel").textContent = `${fmtCtxShort(effCtx)}, ${kvLabel} KV, ${effDraft} draft`
+    + (several ? `, ${$("slots").value} slots` : "")
+    + (subNow ? ", subagents" : "")
+    + ($("vision").checked ? ", vision" : "")
+    + (Number($("ramCache").value) > 0 ? `, ${$("ramCache").value} GiB RAM` : "");
+
+  $("sumApp").textContent = radio("closeAction") === "keep" ? "Closing keeps the model" : "Closing stops the model";
+  const on = chosenAgents(), all = settingsData.agents;
+  $("sumAgents").textContent = !on.length ? "None" : on.length === all.length ? `All ${all.length}`
+    : all.filter((agent) => on.includes(agent.id)).map((agent) => agent.label.replace(/ \(.*\)$/, "")).join(", ");
+  $("sumLab").textContent = $("extraArgs").value.trim() || $("extraEnv").value.trim() ? "In use" : "Nothing set";
+}
+
+function settingsError(key, message) {
+  let hit = null;
+  for (const box of sheet.querySelectorAll("[data-key]")) {
+    const on = !!key && box.dataset.key === key;
+    if (on) { box.dataset.invalid = ""; hit = hit || box; } else delete box.dataset.invalid;
+    const line = box.querySelector(".err");
+    if (line) { line.textContent = on ? message : ""; line.hidden = !on; }
+  }
+  settingsFoot(hit || !message ? "" : message, "bad");
+  if (!hit) return;
+  showPane(hit.closest("[data-pane]").dataset.pane);
+  const shown = (selector) => [...hit.querySelectorAll(selector)].find((el) => el.offsetParent !== null);
+  const field = shown("input[type=text], input[type=number]") || shown("select");
+  if (field) field.focus();
+}
+
+function settingsButtons(saved, restart) {
+  $("settingsSave").hidden = saved;
+  $("settingsRestart").hidden = !restart;
+  $("settingsCancel").textContent = saved ? "Close" : "Cancel";
+}
+
+function settingsFoot(message, tone) {
+  $("settingsMessage").textContent = message;
+  $("settingsMessage").dataset.tone = tone || "";
+}
+
+function fillSettings(data) {
+  settingsData = data;
+  const v = data.values;
+  $("settingsFile").textContent = data.file ? `Stored in ${data.file.replace(/([\\/])/g, "$1\u200b")}` : "Mock mode: changes last until the app closes.";
+  const reach = v.api_host === LOCAL ? "local" : v.api_host === ANY ? "all" : "one";
+  setRadio("reach", reach);
+  const addrSel = $("address");
+  addrSel.innerHTML = "";
+  for (const row of data.addresses) addrSel.add(new Option(row.name ? `${row.address} (${row.name})` : row.address, row.address));
+  addrSel.add(new Option("Another address", "other"));
+  const known = data.addresses.some((row) => row.address === v.api_host);
+  addrSel.value = reach === "one" && !known ? "other" : reach === "one" ? v.api_host : (data.addresses[0] ? data.addresses[0].address : "other");
+  $("addressOther").value = reach === "one" && !known ? v.api_host : "";
+  $("apiPort").value = v.api_port;
+  keyDraft = undefined;
+  $("stationPort").value = v.station_port;
+
+  // Context size dropdown vs custom input
+  const ctxChoices = (data.choices && data.choices.context) || [0, 32768, 65536, 131072, 262144, 393216, 524288, 786432, 1048576];
+  if (ctxChoices.includes(v.context_size)) {
+    $("contextSize").value = String(v.context_size);
+    $("contextCustom").value = String(v.context_size || data.preset_context);
+  } else {
+    $("contextSize").value = "custom";
+    $("contextCustom").value = String(v.context_size);
+  }
+  [$("contextCustom").min, $("contextCustom").max] = [8192, data.limits.context_size[1]];
+  $("kvCache").value = v.kv_cache;
+  $("slots").value = v.slots;
+  [$("slots").min, $("slots").max] = data.limits.slots;
+  $("mainFirst").checked = v.main_first;
+  $("reasoningEffort").value = v.reasoning_effort;
+  $("draftSampling").value = v.draft_sampling;
+  $("draftTokens").value = v.draft_tokens;
+  [$("draftTokens").min, $("draftTokens").max] = data.limits.draft_tokens;
+  $("ramCache").value = v.ram_cache_gib;
+  [$("ramCache").min, $("ramCache").max] = data.limits.ram_cache_gib;
+  for (const id of ["apiPort", "stationPort"]) [$(id).min, $(id).max] = data.limits.port;
+  $("vision").checked = v.vision;
+  $("fitContext").checked = v.fit_context;
+  $("autostart").checked = v.autostart;
+
+  $("agentRows").innerHTML = data.agents.map((agent) => {
+    const st = (data.clients || {})[agent.id];
+    const line = st && st.selected && AGENT_STATE[st.status]
+      ? `<small class="state" data-s="${esc(st.status)}">${esc(AGENT_STATE[st.status])}${st.status === "error" ? `: ${esc(st.detail)}` : ""}</small>` : "";
+    return `<div class="row"><div><label for="agent-${agent.id}">${esc(agent.label)}</label><small>${esc(AGENT_WHAT[agent.id] || "")}</small>${line}</div>
+      <input class="switch" id="agent-${agent.id}" data-agent="${agent.id}" type="checkbox" role="switch"${v.agents.includes(agent.id) ? " checked" : ""}></div>`;
+  }).join("");
+
+  setRadio("closeAction", v.close_action);
+  $("extraArgs").value = v.extra_args;
+  $("extraEnv").value = v.extra_env;
+  settingsError("", "");
+  settingsButtons(false, false);
+  settingsFoot(data.pending.length ? "Earlier changes are waiting for the next start of the model."
+    : data.running ? "The model is running. Changes to API and Model settings apply when it starts again." : "");
+  showPane("model");
+  updateSettings();
+}
+
+async function openSettings() {
+  try { fillSettings(await api("/api/settings")); } catch (error) {
+    $("banner").textContent = `Settings could not be loaded: ${error.message}`;
+    $("banner").style.display = "block";
+    return;
+  }
+  sheet.showModal();
+}
+
+async function saveSettings() {
+  const whole = (id) => /^\d+$/.test($(id).value.trim()) ? Number($(id).value) : null;
+  const ctxVal = chosenContext();
+  if (ctxVal === null) { settingsError("context_size", "Enter a whole number of tokens (8,192 to 1,048,576)."); return; }
+  const numbers = {
+    api_port: whole("apiPort"),
+    station_port: whole("stationPort"),
+    context_size: ctxVal,
+    slots: whole("slots"),
+    draft_tokens: whole("draftTokens"),
+    ram_cache_gib: whole("ramCache"),
+  };
+  for (const [key, value] of Object.entries(numbers)) {
+    if (value === null) { settingsError(key, "Enter a whole number."); return; }
+  }
+  const values = {
+    ...numbers,
+    api_host: chosenHost(),
+    ...(keyDraft === undefined ? {} : { api_key: keyDraft }),
+    kv_cache: $("kvCache").value,
+    main_first: $("mainFirst").checked,
+    reasoning_effort: $("reasoningEffort").value,
+    draft_sampling: $("draftSampling").value,
+    vision: $("vision").checked,
+    fit_context: $("fitContext").checked,
+    autostart: $("autostart").checked,
+    agents: chosenAgents(),
+    close_action: radio("closeAction"),
+    extra_args: $("extraArgs").value,
+    extra_env: $("extraEnv").value,
+  };
+  let result;
+  try { result = await api("/api/settings", { values }); } catch (error) {
+    settingsError("", `Settings could not be saved: ${error.message}`);
+    return;
+  }
+  if (!result.ok) { settingsError(result.field, result.error); return; }
+  settingsError("", "");
+  poll();
+  if (!result.pending.length && !result.after_restart.length) { sheet.close(); return; }
+  settingsButtons(true, result.pending.length > 0);
+  settingsFoot(
+    result.pending.length
+      ? "Saved. The running model keeps its current settings until restarted."
+      : "Saved. The dashboard uses its new port the next time Inkling Station starts.",
+    "good",
+  );
+}
+
+$("openSettings").addEventListener("click", openSettings);
+$("settingsCancel").addEventListener("click", () => sheet.close());
+$("settingsSave").addEventListener("click", saveSettings);
+$("settingsRestart").addEventListener("click", () => {
+  const s = store.state;
+  if (s && s.live && s.live.running > 0 && !confirm("A request is running. Restart anyway?")) return;
+  sheet.close();
+  act("/api/restart");
 });
+const edited = () => {
+  if (!settingsData) return;
+  if ($("settingsSave").hidden) { settingsButtons(false, false); settingsFoot(""); }
+  updateSettings();
+};
+sheet.addEventListener("input", edited);
+sheet.addEventListener("change", edited);
+$("address").addEventListener("pointerdown", () => { setRadio("reach", "one"); edited(); });
+$("keyNew").addEventListener("click", () => { keyDraft = newKey(); edited(); });
+$("keyClear").addEventListener("click", () => { keyDraft = keyDraft === undefined ? "" : undefined; edited(); });
+$("keyCopy").addEventListener("click", () => copyText($("keyCopy"), $("keyValue")));
+sheet.addEventListener("close", () => { keyDraft = undefined; $("keyValue").textContent = ""; });
+sheet.querySelector(".sheet-nav").addEventListener("click", (event) => {
+  const tab = event.target.closest("[data-tab]");
+  if (tab) showPane(tab.dataset.tab);
+});
+sheet.querySelector(".sheet-nav").addEventListener("keydown", (event) => {
+  const tabs = [...sheet.querySelectorAll("[data-tab]")], at = tabs.indexOf(document.activeElement);
+  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+  if (at < 0 || !step) return;
+  event.preventDefault();
+  const next = tabs[(at + step + tabs.length) % tabs.length];
+  showPane(next.dataset.tab);
+  next.focus();
+});
+sheet.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.matches("input[type=text], input[type=number]") && !$("settingsSave").hidden) {
+    event.preventDefault();
+    saveSettings();
+  }
+});
+sheet.addEventListener("click", (event) => { if (event.target === sheet) sheet.close(); });
 $("logFilter").addEventListener("change", applyLogFilter);
 window.addEventListener("resize", () => { if (store.state) render(); });
 window.addEventListener("beforeunload", (event) => {
