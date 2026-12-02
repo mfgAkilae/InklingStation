@@ -15,7 +15,7 @@ Built with the same live dashboard and single-file executable workflow as [`mfgA
 
 ## Install on Windows
 
-1. Download **`Inkling-Station-Setup-0.6.0.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
+1. Download **`Inkling-Station-Setup-0.7.0.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
    - SmartScreen warns because the executable is unsigned: click **More info**, then **Run anyway**.
 2. On startup, Inkling Station discovers every GPU in your machine, automatically selects the relevant discrete GPU, and opens the setup window **before downloading anything**.
 3. Pick from the **GPU-tailored models** presented directly in the setup card (keeping the recommended default or switching to Max Quality, Balanced 4-Bit, Max 3-Bit, DSpark A/B, or Compact / 128K), choose your model folder (defaults to `<largest-local-drive>:\InklingStation\models`), and click **Download & set up**:
@@ -31,12 +31,12 @@ Inkling-Station.exe --uninstall
 
 ## Install on Linux
 
-1. Download **`Inkling-Station-0.6.0-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
+1. Download **`Inkling-Station-0.7.0-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
 2. Make it executable and start it:
 
 ```sh
-chmod +x Inkling-Station-0.6.0-x86_64.AppImage
-./Inkling-Station-0.6.0-x86_64.AppImage
+chmod +x Inkling-Station-0.7.0-x86_64.AppImage
+./Inkling-Station-0.7.0-x86_64.AppImage
 ```
 
 On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup` (or pass `--preset <id>` after checking `--list-presets`).
@@ -65,10 +65,10 @@ At every launch, Inkling Station enumerates **all physical GPUs** (NVIDIA via `n
 
 | Preset | Model + Drafter | Spec stack | KV cache | Target ctx | Use case |
 |---|---|---|---:|---:|---|
-| **`nvfp4-dflash2-32g`** *(RTX 5090 Default)* | Official `ggml-org` `NVFP4` (17.6 GB) + `DFlash2 Q8` (0.54 GB) | `ngram-mod,draft-dflash2` | `q8_0/q8_0` | **262K** | Native Blackwell NVFP4 experts + Q8_0 rest (KLD 0.0029 vs BF16) |
-| `q8xl-dflash2-32g` | `UD-Q8_K_XL` (22.9 GB) + `DFlash2 BF16` (1.00 GB) | `ngram-mod,draft-dflash2` | `q8_0/q8_0` | **262K** | Near-lossless 8-bit weights + unquantized BF16 reference drafter |
-| `q4xl-dflash2-32g` | `UD-Q4_K_XL` (17.6 GB) + `DFlash2 Q8` (0.54 GB) | `ngram-mod,draft-dflash2` | `q8_0/q8_0` | **262K** | Universal 4-bit dynamic quant (default on non-Blackwell 32 GB GPUs) |
-| `q4xl-dspark-32g` | `UD-Q4_K_XL` (17.6 GB) + `DSpark Q8` (0.50 GB) | `ngram-mod,draft-dspark` | `q8_0/q8_0` | **262K** | Mainline DSpark Markov drafter for A/B speed comparison |
+| **`nvfp4-dflash2-32g`** *(RTX 5090 Default)* | Official `ggml-org` `NVFP4` (17.6 GB) + `DFlash2 Q8` (0.54 GB) | `ngram-mod,draft-dflash2` | `q8_0/q4_0` | **262K** | Native Blackwell NVFP4 experts + Q8_0 rest (KLD 0.0029 vs BF16) |
+| `q8xl-dflash2-32g` | `UD-Q8_K_XL` (22.9 GB) + `DFlash2 BF16` (1.00 GB) | `ngram-mod,draft-dflash2` | `q8_0/q4_0` | **262K** | Near-lossless 8-bit weights + unquantized BF16 reference drafter |
+| `q4xl-dflash2-32g` | `UD-Q4_K_XL` (17.6 GB) + `DFlash2 Q8` (0.54 GB) | `ngram-mod,draft-dflash2` | `q8_0/q4_0` | **262K** | Universal 4-bit dynamic quant (default on non-Blackwell 32 GB GPUs) |
+| `q4xl-dspark-32g` | `UD-Q4_K_XL` (17.6 GB) + `DSpark Q8` (0.50 GB) | `ngram-mod,draft-dspark` | `q8_0/q4_0` | **262K** | Mainline DSpark Markov drafter for A/B speed comparison |
 
 ### 24 GB GPUs (RTX 4090 / RTX 3090 / RX 7900 XTX)
 
@@ -106,11 +106,12 @@ Once the server reaches `ready`, Inkling Station automatically registers the mod
 
 ## Built-In Safeguards
 
-1. **Automatic VRAM Context Fitting (`fit_context`)**: Measures real free VRAM before launch and shrinks the context window in 8K steps — or falls back to `q4_0/q4_0` KV — before OS GPU paging can degrade throughput.
+1. **Automatic VRAM Context Fitting (`fit_context`)**: Measures real free VRAM before launch (including DFlash2's 5-layer KV cache and CUDA/Vulkan compute buffers) and shrinks the context window in 8K steps — or falls back to `q4_0/q4_0` KV — before OS GPU paging can degrade throughput.
 2. **Mainline GGUF Layout Enforcement**: Pulls official `ggml-org` GGUFs or `Mainline_Support/*.gguf_file` from `unsloth/Inkling-2-Mini-GGUF` (including the mainline DSpark file), avoiding Unsloth Studio layout mismatches and `markov_w1.weight has wrong shape` errors.
-3. **SWA-1024 Prefix Cache Checkpoints**: Launches with `--cache-ram 8192 --ctx-checkpoints 32 --checkpoint-min-step 1024` so warm multi-turn agent tool calls reuse the prefix cache across sliding-window boundaries.
-4. **Correct Inkling Sampling Defaults**: Configures `--temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0 --repeat-penalty 1.0 --jinja --reasoning on`.
-5. **Vision Off by Default for Coding**: Saves ~640 MiB VRAM (`mmproj-F16.gguf`) for context and drafters; opt in anytime with `--vision`.
+3. **SWA-1024 Prefix Cache Checkpoints**: Launches with `--cache-ram 8192 --ctx-checkpoints 16 --checkpoint-min-step 8192` so warm multi-turn agent tool calls reuse the prefix cache across sliding-window boundaries without excessive cold-prefill sync stalls.
+4. **GPU-Side Speculative Sampling & CUDA Optimizations**: Launches with `--backend-sampling --temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0 --repeat-penalty 1.0 --jinja --reasoning on` (avoiding 200,058-vocab CPU logit sorting every speculative verification round) plus `GGML_CUDA_PDL=1` and `GGML_CUDA_GRAPH_OPT=1` on CUDA, and disables conflicting implicit Vulkan overlays (`VK_LOADER_LAYERS_DISABLE=~implicit~`) on Windows Vulkan.
+5. **Live Streaming Telemetry**: Combines `GET /slots` with `slot print_timing` logs and `/metrics` so the dashboard reports real-time decode and prefill `tok/s`, active token counts, and trimmed per-position speculative acceptance bars during streaming without completion-flush spikes.
+6. **Vision Off by Default for Coding**: Saves ~640 MiB VRAM (`mmproj-F16.gguf`) for context and drafters; opt in anytime with `--vision`.
 
 ---
 

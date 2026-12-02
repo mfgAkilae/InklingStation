@@ -192,6 +192,25 @@ class MockEngine:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                elif self.path == "/slots":
+                    elapsed = max(1.0, time.time() - engine._t0)
+                    running = int(elapsed) % 10 < 7
+                    body = json.dumps([{
+                        "id": 0,
+                        "n_ctx": engine.context,
+                        "speculative": True,
+                        "is_processing": running,
+                        "id_task": int(elapsed // 10) + 1,
+                        "n_prompt_tokens": 22700,
+                        "n_prompt_tokens_processed": 22700 if running else 0,
+                        "n_prompt_tokens_cache": 18500 if running else 0,
+                        "next_token": [{"n_decoded": engine._gen_tokens if running else 0, "n_remain": 512}],
+                    }]).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                 elif self.path == "/v1/models":
                     body = json.dumps({"object": "list", "data": [{"id": MODEL_ID}]}).encode("utf-8")
                     self.send_response(200)

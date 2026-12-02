@@ -45,6 +45,14 @@ PHASES = (
 
 _READY_RE = re.compile(r"server is listening on|HTTP server listening|all slots are idle", re.I)
 _FACT_CTX = re.compile(r"\bn_ctx\s*=\s*(\d+)")
+_SLOT_LAUNCH_RE = re.compile(r"slot\s+launch_slot_:.*?\btask\s+(\d+)")
+_SLOT_PREFILL_RE = re.compile(
+    r"slot\s+print_timing:.*?prompt processing,\s*n_tokens\s*=\s*(\d+),\s*progress\s*=\s*([0-9.]+),\s*t\s*=\s*[0-9.]+\s*s\s*/\s*([0-9.]+)\s*tokens per second"
+)
+_SLOT_DECODE_RE = re.compile(
+    r"slot\s+print_timing:.*?n_gen\s*=\s*(\d+),\s*tg\s*=\s*([0-9.]+)\s*t/s,\s*tg_3s\s*=\s*([0-9.]+)\s*t/s"
+)
+_SLOT_RELEASE_RE = re.compile(r"slot\s+release:.*?stop processing:\s*n_tokens\s*=\s*(\d+)")
 
 _HINTS = (
     (re.compile(r"failed to add token 200\d\d\d|GGML_ABORT", re.I),
@@ -55,11 +63,33 @@ _HINTS = (
      "Not enough free VRAM on the GPU. Close other GPU apps or pick a smaller preset."),
     (re.compile(r"CUDA driver version is insufficient|cublas.*not found|cudart.*not found", re.I),
      "CUDA 13.5 runtime mismatch: update your NVIDIA driver or switch to --backend vulkan."),
+    (re.compile(r"createDevice:\s*ErrorInitializationFailed", re.I),
+     "GPU driver refused device creation (ErrorInitializationFailed). Close unused GPU apps, press Win+Ctrl+Shift+B to reset the driver, or reboot."),
     (re.compile(r"DeviceLostError|VK_ERROR_DEVICE_LOST", re.I),
      "Vulkan driver timeout (TDR). Update your GPU driver or lower ubatch-size."),
     (re.compile(r"address already in use|bind.*failed", re.I),
      "The API port is already in use."),
 )
+
+
+def describe_exit_code(code: int, backend: str, output_lines: int = 0) -> str:
+    """Translate cryptic Windows NTSTATUS crash codes into actionable messages."""
+    u32 = code & 0xFFFFFFFF
+    if u32 == 0xC0000005:
+        if backend == "cuda" and output_lines == 0:
+            return (
+                "llama-server crashed before producing output (0xC0000005 Access Violation in nvcuda64.dll during CUDA init). "
+                "This happens when too many GPU-accelerated apps exhaust NVIDIA driver contexts or the display driver is wedged. "
+                "Close unused GPU apps, press Win+Ctrl+Shift+B to reset the driver, or reboot Windows."
+            )
+        return f"llama-server crashed with a memory access violation (0xC0000005, code {code})."
+    if u32 == 0xC0000135:
+        return f"llama-server could not start because a required DLL was not found (0xC0000135, code {code}). Re-run Setup or install the Visual C++ Redistributable."
+    if u32 == 0xC000001D:
+        return f"llama-server crashed with an unsupported CPU instruction (0xC000001D, code {code})."
+    if u32 == 0xC0000409:
+        return f"llama-server aborted abnormally (0xC0000409, code {code})."
+    return f"llama-server exited with code {code}."
 
 
 def http_get(url: str, timeout: float = 2.0) -> tuple[int, bytes]:
@@ -69,7 +99,10 @@ def http_get(url: str, timeout: float = 2.0) -> tuple[int, bytes]:
         with opener.open(request, timeout=timeout) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
+        try:
+            return exc.code, exc.read()
+        finally:
+            exc.close()
 
 
 def _port_open(port: int) -> bool:
@@ -178,6 +211,9 @@ def resolve_ggml_device(server_bin: Path, card: dict | None, backend: str) -> st
     env = dict(os.environ)
     if backend == "rocm" and sys.platform != "win32":
         env.setdefault("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    elif backend == "vulkan" and sys.platform == "win32":
+        # Prevent gaming overlays (RTSS, OBS, Steam, GOG) from crashing headless vulkan-1.dll compute processes
+        env.setdefault("VK_LOADER_LAYERS_DISABLE", "~implicit~")
     try:
         result = subprocess.run(
             [str(server_bin), "--list-devices"],
@@ -231,13 +267,15 @@ def build_command(
         "--cache-ram", str(config.cache_ram_mib),
         "--ctx-checkpoints", str(config.ctx_checkpoints),
         "--checkpoint-min-step", str(config.checkpoint_min_step),
-        # Inkling 2 Mini template, reasoning and recommended untruncated sampling defaults
+        # Inkling 2 Mini template, reasoning and GPU-side sampling (--backend-sampling + top-k 64
+        # eliminates 200K-vocab CPU sort stalls during DFlash2 verification rounds)
         "--jinja",
         "--reasoning", "on",
         "--reasoning-effort", config.reasoning_effort,
+        "--backend-sampling",
         "--temp", "1.0",
-        "--top-p", "1.0",
-        "--top-k", "0",
+        "--top-p", "0.95",
+        "--top-k", "64",
         "--min-p", "0.0",
         "--repeat-penalty", "1.0",
         "--metrics",
@@ -269,9 +307,14 @@ def build_command(
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         if gpu_index is not None:
             env["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
+        # Blackwell/Hopper kernel overlap (PDL) and CUDA graph optimization (measured +15% round rate on RTX 5090)
+        env.setdefault("GGML_CUDA_PDL", "1")
+        env.setdefault("GGML_CUDA_GRAPH_OPT", "1")
         if sys.platform != "win32":
             lib_dir = str(server_bin.parent)
             env["LD_LIBRARY_PATH"] = f"{lib_dir}:{env['LD_LIBRARY_PATH']}" if env.get("LD_LIBRARY_PATH") else lib_dir
+    elif resolved_backend == "vulkan" and sys.platform == "win32":
+        env.setdefault("VK_LOADER_LAYERS_DISABLE", "~implicit~")
     elif resolved_backend == "rocm" and sys.platform != "win32":
         env.setdefault("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
     return cmd, env
@@ -306,8 +349,87 @@ class Supervisor:
         self._phase_index = 0
         self._phase_start: dict[int, float] = {}
         self._phase_done: dict[int, float] = {}
+        self._slot: dict = {
+            "active": False,
+            "phase": "idle",
+            "task_id": None,
+            "n_gen": None,
+            "tg_avg": None,
+            "tg_3s": None,
+            "prefill_tps": None,
+            "prefill_tokens": None,
+            "prefill_progress": None,
+            "updated_at": 0.0,
+        }
         self._process: subprocess.Popen | None = None
         self._lock = threading.Lock()
+
+    def live_slot(self) -> dict:
+        with self._lock:
+            return dict(self._slot)
+
+    def _reset_slot(self) -> None:
+        with self._lock:
+            self._slot = {
+                "active": False,
+                "phase": "idle",
+                "task_id": None,
+                "n_gen": None,
+                "tg_avg": None,
+                "tg_3s": None,
+                "prefill_tps": None,
+                "prefill_tokens": None,
+                "prefill_progress": None,
+                "updated_at": 0.0,
+            }
+
+    def _parse_slot_line(self, line: str) -> None:
+        now = time.time()
+        m_dec = _SLOT_DECODE_RE.search(line)
+        if m_dec:
+            with self._lock:
+                self._slot.update({
+                    "active": True,
+                    "phase": "decode",
+                    "n_gen": int(m_dec.group(1)),
+                    "tg_avg": float(m_dec.group(2)),
+                    "tg_3s": float(m_dec.group(3)),
+                    "updated_at": now,
+                })
+            return
+        m_pf = _SLOT_PREFILL_RE.search(line)
+        if m_pf:
+            with self._lock:
+                self._slot.update({
+                    "active": True,
+                    "phase": "prefill",
+                    "prefill_tokens": int(m_pf.group(1)),
+                    "prefill_progress": float(m_pf.group(2)),
+                    "prefill_tps": float(m_pf.group(3)),
+                    "updated_at": now,
+                })
+            return
+        m_launch = _SLOT_LAUNCH_RE.search(line)
+        if m_launch:
+            with self._lock:
+                self._slot.update({
+                    "active": True,
+                    "phase": "prefill",
+                    "task_id": int(m_launch.group(1)),
+                    "n_gen": 0,
+                    "tg_avg": None,
+                    "tg_3s": None,
+                    "prefill_tps": None,
+                    "prefill_tokens": 0,
+                    "prefill_progress": 0.0,
+                    "updated_at": now,
+                })
+            return
+        if _SLOT_RELEASE_RE.search(line):
+            with self._lock:
+                self._slot["active"] = False
+                self._slot["phase"] = "idle"
+                self._slot["updated_at"] = now
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -599,50 +721,79 @@ class Supervisor:
         )
         self.log.add("--- Command: " + " ".join(cmd), "info")
 
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                creationflags=NO_WINDOW,
-            )
-        except OSError as exc:
-            self._fail("Could not launch llama-server", str(exc))
-            return
+        max_attempts = 2 if (backend == "cuda" and os.name == "nt") else 1
+        code = 0
+        output_lines = 0
+        for attempt in range(max_attempts):
+            self._reset_slot()
+            output_lines = 0
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=env,
+                    creationflags=NO_WINDOW,
+                )
+            except OSError as exc:
+                self._fail("Could not launch llama-server", str(exc))
+                return
 
-        with self._lock:
-            self._process = proc
+            with self._lock:
+                self._process = proc
 
-        assert proc.stdout is not None
-        for raw in proc.stdout:
-            line = raw.rstrip()
-            if _POLL_NOISE.search(line):
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                line = raw.rstrip()
+                if not line:
+                    continue
+                output_lines += 1
+                if _POLL_NOISE.search(line):
+                    continue
+                self.log.add(line)
+                self._parse_slot_line(line)
+                m_ctx = _FACT_CTX.search(line)
+                if m_ctx:
+                    with self._lock:
+                        self.facts["kv_tokens"] = int(m_ctx.group(1))
+                for idx, (_, _, pattern, _) in enumerate(PHASES):
+                    if pattern and pattern.search(line):
+                        self._enter_phase(idx)
+                if _READY_RE.search(line):
+                    self.mark_ready()
+                for hint_re, hint_text in _HINTS:
+                    if hint_re.search(line) and hint_text not in self.warnings:
+                        self.warnings.append(hint_text)
+
+            code = proc.wait()
+            with self._lock:
+                still_starting = self.state == "starting"
+            if (
+                attempt + 1 < max_attempts
+                and still_starting
+                and (code & 0xFFFFFFFF) == 0xC0000005
+                and output_lines == 0
+            ):
+                self.log.add(
+                    "WARNING: llama-server hit a transient CUDA init error (0xC0000005) — retrying once in 2 s ...",
+                    "warn",
+                )
+                time.sleep(2.0)
                 continue
-            self.log.add(line)
-            m_ctx = _FACT_CTX.search(line)
-            if m_ctx:
-                with self._lock:
-                    self.facts["kv_tokens"] = int(m_ctx.group(1))
-            for idx, (_, _, pattern, _) in enumerate(PHASES):
-                if pattern and pattern.search(line):
-                    self._enter_phase(idx)
-            if _READY_RE.search(line):
-                self.mark_ready()
-            for hint_re, hint_text in _HINTS:
-                if hint_re.search(line) and hint_text not in self.warnings:
-                    self.warnings.append(hint_text)
+            break
 
-        code = proc.wait()
+        self._reset_slot()
         with self._lock:
             was_running = self.state in ("starting", "ready")
             self._process = None
             if was_running and code != 0:
-                detail = self.warnings[-1] if self.warnings else f"llama-server exited with code {code}."
+                detail = self.warnings[-1] if self.warnings else describe_exit_code(code, backend, output_lines)
                 raw_tail = "\n".join(self.log.errors(5))
+                if not raw_tail and output_lines == 0:
+                    raw_tail = f"No stdout/stderr was emitted before exit (code {code}, 0x{code & 0xFFFFFFFF:08X})."
                 self.state = "failed"
                 self.error = {"title": "The server stopped with an error", "detail": detail, "raw": raw_tail, "forceable": False}
             elif self.state not in ("failed", "blocked"):

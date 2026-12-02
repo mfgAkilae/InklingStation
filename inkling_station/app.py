@@ -123,7 +123,17 @@ class Station:
                 if status != 200:
                     raise OSError(f"HTTP {status}")
                 parsed = metrics.parse_prometheus(body.decode("utf-8", "replace"))
-                live = self.tracker.update(metrics.extract(parsed))
+                slots = None
+                try:
+                    s_status, s_body = http_get(f"{base}/slots", timeout=1.0)
+                    if s_status == 200:
+                        s_parsed = json.loads(s_body.decode("utf-8", "replace"))
+                        if isinstance(s_parsed, list):
+                            slots = s_parsed
+                except (OSError, urllib.error.URLError, ValueError):
+                    slots = None
+                slot_log = sup.live_slot() if hasattr(sup, "live_slot") else None
+                live = self.tracker.update(metrics.extract(parsed), slots=slots, slot_log=slot_log)
                 self.metrics_error = None
                 self._metric_failures = 0
             except (OSError, urllib.error.URLError, ValueError) as exc:

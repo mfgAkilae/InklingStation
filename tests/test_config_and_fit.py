@@ -25,7 +25,7 @@ from inkling_station.config import (
 )
 from inkling_station import installer
 from inkling_station.provision import llama_release_assets
-from inkling_station.supervisor import build_command, match_ggml_device, parse_ggml_devices
+from inkling_station.supervisor import build_command, describe_exit_code, match_ggml_device, parse_ggml_devices
 
 
 class FitContextTests(unittest.TestCase):
@@ -40,21 +40,28 @@ class FitContextTests(unittest.TestCase):
         self.assertFalse(fit["kv_downgraded"])
 
     def test_rtx5090_32gb_presets_fit_262k_on_clean_32gb_card(self) -> None:
-        # 31.0 GiB free (typical idle RTX 5090)
-        fit_q4 = fit_context(31.0 * 1024, "q4xl-dflash2-32g", os_headroom_gib=0.75)
+        # 31.0 GiB free (clean RTX 5090) and 27.0 GiB free (Windows desktop with apps open)
+        fit_nvfp4 = fit_context(27.0 * 1024, "nvfp4-dflash2-32g", os_headroom_gib=1.0)
+        self.assertIsNotNone(fit_nvfp4)
+        assert fit_nvfp4 is not None
+        self.assertEqual(fit_nvfp4["context"], 262144)
+        self.assertEqual(fit_nvfp4["kv_k"], "q8_0")
+        self.assertEqual(fit_nvfp4["kv_v"], "q4_0")
+
+        fit_q4 = fit_context(31.0 * 1024, "q4xl-dflash2-32g", os_headroom_gib=1.0)
         self.assertIsNotNone(fit_q4)
         assert fit_q4 is not None
         self.assertEqual(fit_q4["context"], 262144)
         self.assertEqual(fit_q4["kv_k"], "q8_0")
-        self.assertEqual(fit_q4["kv_v"], "q8_0")
+        self.assertEqual(fit_q4["kv_v"], "q4_0")
 
-        fit_q8 = fit_context(31.0 * 1024, "q8xl-dflash2-32g", os_headroom_gib=0.75)
+        fit_q8 = fit_context(31.0 * 1024, "q8xl-dflash2-32g", os_headroom_gib=1.0)
         self.assertIsNotNone(fit_q8)
         assert fit_q8 is not None
         self.assertEqual(fit_q8["context"], 262144)
         self.assertFalse(fit_q8["kv_downgraded"])
 
-        fit_dspark = fit_context(31.0 * 1024, "q4xl-dspark-32g", os_headroom_gib=0.75)
+        fit_dspark = fit_context(31.0 * 1024, "q4xl-dspark-32g", os_headroom_gib=1.0)
         self.assertIsNotNone(fit_dspark)
         assert fit_dspark is not None
         self.assertEqual(fit_dspark["context"], 262144)
@@ -156,9 +163,12 @@ class CommandBuilderAndAssetsTests(unittest.TestCase):
         self.assertIn("--jinja", cmd)
         self.assertIn("--reasoning on", joined)
         self.assertIn("--reasoning-effort medium", joined)
+        self.assertIn("--backend-sampling", cmd)
+        self.assertIn("--top-k 64", joined)
+        self.assertIn("--top-p 0.95", joined)
         self.assertIn("--cache-ram 8192", joined)
-        self.assertIn("--ctx-checkpoints 32", joined)
-        self.assertIn("--checkpoint-min-step 1024", joined)
+        self.assertIn("--ctx-checkpoints 16", joined)
+        self.assertIn("--checkpoint-min-step 8192", joined)
         self.assertIn("--metrics", cmd)
         self.assertNotIn("--mmproj", cmd)
         self.assertTrue(any(ARTIFACTS["target_iq3_xxs"]["local"] in part for part in cmd))
@@ -167,17 +177,32 @@ class CommandBuilderAndAssetsTests(unittest.TestCase):
     def test_cuda_command_pins_single_gpu_and_env(self) -> None:
         cfg = Config(preset="q4xl-dflash2-32g", backend="cuda")
         cmd, env = build_command(
-            cfg, Path("/bin/b12905-cuda/llama-server"), "q4xl-dflash2-32g", 262144, "q8_0", "q8_0",
+            cfg, Path("/bin/b12905-cuda/llama-server"), "q4xl-dflash2-32g", 262144, "q8_0", "q4_0",
             backend="cuda", gpu_index=0,
         )
         joined = " ".join(cmd)
         self.assertIn("--split-mode none --main-gpu 0", joined)
-        self.assertIn("--batch-size 4096", joined)
-        self.assertIn("--ubatch-size 1024", joined)
+        self.assertIn("--batch-size 2048", joined)
+        self.assertIn("--ubatch-size 512", joined)
+        self.assertIn("--backend-sampling", joined)
         self.assertEqual(env.get("CUDA_DEVICE_ORDER"), "PCI_BUS_ID")
         self.assertEqual(env.get("CUDA_VISIBLE_DEVICES"), "0")
+        self.assertEqual(env.get("GGML_CUDA_PDL"), "1")
+        self.assertEqual(env.get("GGML_CUDA_GRAPH_OPT"), "1")
         self.assertTrue(any(ARTIFACTS["target_q4_k_xl"]["local"] in part for part in cmd))
         self.assertTrue(any(ARTIFACTS["dflash2_q8"]["local"] in part for part in cmd))
+
+    def test_windows_vulkan_disables_implicit_overlay_layers_and_crash_codes_decode(self) -> None:
+        cfg = Config(preset="iq3-dflash2", backend="vulkan")
+        with mock.patch("inkling_station.supervisor.sys.platform", "win32"):
+            _, env = build_command(cfg, Path("/bin/llama-server"), "iq3-dflash2", 65536, "q8_0", "q4_0", backend="vulkan")
+        self.assertEqual(env.get("VK_LOADER_LAYERS_DISABLE"), "~implicit~")
+
+        msg_cuda = describe_exit_code(3221225477, "cuda", output_lines=0)
+        self.assertIn("0xC0000005", msg_cuda)
+        self.assertIn("nvcuda64.dll", msg_cuda)
+        self.assertIn("Win+Ctrl+Shift+B", msg_cuda)
+        self.assertIn("0xC0000135", describe_exit_code(-1073741515, "cuda", output_lines=0))
 
     def test_cuda_release_assets_include_cudart_bundle(self) -> None:
         assets = [name for _, name in llama_release_assets("cuda")]

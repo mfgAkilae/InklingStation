@@ -586,17 +586,39 @@ function renderHero(s) {
 function renderSpeed(s) {
   const live = s.live;
   const last = store.requests[0];
-  const idle = !live || live.activity !== "decode";
-  const held = idle && last && last.decode_tps != null;
-  $("tps").textContent = held ? nf0.format(last.decode_tps) : (live ? nf0.format(live.tps) : "–");
-  $("tpsUnit").textContent = held ? "tokens per second in the last request" : "tokens per second, live";
+  const decoding = !!(live && live.activity === "decode");
+  const prefilling = !!(live && live.activity === "prefill");
+  const held = !decoding && !prefilling && last && last.decode_tps != null;
+  if (decoding) {
+    $("tps").textContent = live.tps > 0 ? nf0.format(live.tps) : "…";
+    $("tpsUnit").textContent = live.n_gen
+      ? `tokens per second, live · ${nf0.format(live.n_gen)} tokens generated`
+      : "tokens per second, live";
+  } else if (prefilling && live.prompt_tps > 0) {
+    $("tps").textContent = nf0.format(live.prompt_tps);
+    const pct = live.prefill_progress != null ? ` (${nf0.format(live.prefill_progress * 100)}%)` : "";
+    $("tpsUnit").textContent = `prompt tokens per second, prefill${pct}`;
+  } else if (held) {
+    $("tps").textContent = nf0.format(last.decode_tps);
+    $("tpsUnit").textContent = "tokens per second in the last request";
+  } else {
+    $("tps").textContent = live ? nf0.format(live.tps) : "–";
+    $("tpsUnit").textContent = "tokens per second, live";
+  }
   let title = "Waiting for requests", text = "Idle";
   if (s.metrics_error) { title = "No metrics"; text = s.metrics_error; }
   else if (live) {
     const since = duration(s.now - (live.activity_since || s.now));
-    if (live.activity === "decode") { title = "Decode running"; text = `for ${since}` + (live.waiting ? `, ${live.waiting} deferred` : ""); }
-    else if (live.activity === "prefill") { title = "Prefill running"; text = `for ${since}. Warm tool turns reuse SWA checkpoints from host RAM.`; }
-    else text = `for ${since}`;
+    if (live.activity === "decode") {
+      title = "Decode running";
+      const genPart = live.n_gen ? `${nf0.format(live.n_gen)} tokens · ` : "";
+      text = `${genPart}for ${since}` + (live.waiting ? `, ${live.waiting} deferred` : "");
+    } else if (live.activity === "prefill") {
+      title = "Prefill running";
+      const pct = live.prefill_progress != null ? ` (${nf0.format(live.prefill_progress * 100)}%)` : "";
+      const pfPart = live.prompt_tps > 0 ? `${nf0.format(live.prompt_tps)} tok/s${pct} · ` : "";
+      text = `${pfPart}for ${since}. Warm tool turns reuse SWA checkpoints from host RAM.`;
+    } else text = `for ${since}`;
   }
   $("actTitle").textContent = title;
   $("actText").textContent = text;
@@ -1009,16 +1031,22 @@ function renderTiles(s) {
     t.requests ? `last request. Avg ${secondsText(t.ttft_avg_s)} over ${nf0.format(t.requests)} ${t.requests === 1 ? "request" : "requests"}` : "no request yet");
   const kv = live ? live.kv : 0;
   const capacity = (s.facts && s.facts.kv_tokens) || s.model.context;
-  tile("tileCtx", nf0.format(kv * 100), "%", `peak ${nf0.format(Math.round(kv * capacity))} of ${nf0.format(capacity)} tokens`);
+  const curTok = (live && live.n_tokens_current != null) ? live.n_tokens_current : Math.round(kv * capacity);
+  const peakTok = (live && live.n_tokens_max != null) ? live.n_tokens_max : curTok;
+  const ctxNote = peakTok > curTok
+    ? `${nf0.format(curTok)} active (peak ${nf0.format(peakTok)}) of ${nf0.format(capacity)} tokens`
+    : `${nf0.format(curTok)} of ${nf0.format(capacity)} tokens`;
+  tile("tileCtx", nf0.format(kv * 100), "%", ctxNote);
   $("tileCtx").querySelector(".meter i").style.width = `${Math.min(100, kv * 100)}%`;
   tile("tileCache", t.prefix_hit_rate == null ? null : nf0.format(t.prefix_hit_rate * 100), "%", "of prompt tokens reused from SWA/prefix cache");
   tile("tileDraft", t.accept_length == null ? null : nf1.format(t.accept_length), "×",
     t.accept_rate == null ? (s.model.spec_type === "none" ? "speculative decoding off" : "no draft rounds yet") : `${nf0.format(t.accept_rate * 100)}% of draft tokens accepted`);
-  const pf = (last && last.prefill_tps != null) ? last.prefill_tps : t.prefill_tps_avg;
+  const livePrefill = (live && live.activity === "prefill" && live.prompt_tps > 0) ? live.prompt_tps : null;
+  const pf = livePrefill != null ? livePrefill : ((last && last.prefill_tps != null) ? last.prefill_tps : t.prefill_tps_avg);
   const deferred = t.deferred || 0;
   const backend = (s.facts && s.facts.backend) || s.station.backend;
   tile("tilePrefill", pf == null ? null : nf0.format(pf), "tok/s",
-    deferred ? `${deferred} request(s) deferred in queue` : `prompt processing rate (${backend})`, deferred ? "warn" : "");
+    deferred ? `${deferred} request(s) deferred in queue` : (livePrefill != null ? `live prompt processing (${backend})` : `prompt processing rate (${backend})`), deferred ? "warn" : "");
 }
 
 function renderRequests(s) {

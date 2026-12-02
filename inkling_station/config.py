@@ -165,11 +165,20 @@ KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
     ("q4_0", "q4_0"): 9_600,
 }
 
-RUNTIME_BASE_GIB = 0.95
+# DFlash2 adds a 5-layer block-diffusion draft context whose KV cache also scales with n_ctx
+# (calibrated against live RTX 5090 WDDM dedicated + shared VRAM measurements at 131K and 262K).
+DFLASH2_KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
+    ("f16", "f16"): 18_400,
+    ("q8_0", "q8_0"): 9_600,
+    ("q8_0", "q4_0"): 7_400,
+    ("q4_0", "q4_0"): 5_200,
+}
+
+RUNTIME_BASE_GIB = 1.25  # CUDA/Vulkan runtime + inkling2_loop compute buffer at b=2048 / ub=512
 DRAFTER_RUNTIME_GIB = 0.25
 VISION_RUNTIME_GIB = 0.72  # mmproj-F16 (~0.60 GiB) + vision scratch
-OS_HEADROOM_WIN_GIB = 0.75
-OS_HEADROOM_LINUX_GIB = 0.35
+OS_HEADROOM_WIN_GIB = 0.85  # Keep safe Windows headroom to prevent WDDM shared-RAM paging
+OS_HEADROOM_LINUX_GIB = 0.45
 
 MIN_FIT_CONTEXT = 8192
 FIT_STEP = 8192
@@ -191,9 +200,9 @@ PRESETS: dict[str, dict] = {
         "draft_n_max": 7,
         "context": 262144,
         "kv_k": "q8_0",
-        "kv_v": "q8_0",
-        "batch_size": 4096,
-        "ubatch_size": 1024,
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "NVFP4 + DFlash2 Q8",
         "quality_score": 5,
@@ -225,9 +234,9 @@ PRESETS: dict[str, dict] = {
         "draft_n_max": 7,
         "context": 262144,
         "kv_k": "q8_0",
-        "kv_v": "q8_0",
-        "batch_size": 4096,
-        "ubatch_size": 1024,
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-Q8_K_XL + DFlash2 BF16",
         "quality_score": 5,
@@ -258,9 +267,9 @@ PRESETS: dict[str, dict] = {
         "draft_n_max": 7,
         "context": 262144,
         "kv_k": "q8_0",
-        "kv_v": "q8_0",
-        "batch_size": 4096,
-        "ubatch_size": 1024,
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-Q4_K_XL + DFlash2 Q8",
         "quality_score": 4,
@@ -291,9 +300,9 @@ PRESETS: dict[str, dict] = {
         "draft_n_max": 5,
         "context": 262144,
         "kv_k": "q8_0",
-        "kv_v": "q8_0",
-        "batch_size": 4096,
-        "ubatch_size": 1024,
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-Q4_K_XL + DSpark Q8",
         "quality_score": 4,
@@ -325,8 +334,8 @@ PRESETS: dict[str, dict] = {
         "context": 262144,
         "kv_k": "q8_0",
         "kv_v": "q4_0",
-        "batch_size": 4096,
-        "ubatch_size": 1024,
+        "batch_size": 2048,
+        "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "UD-IQ4_XS + DFlash2 Q8",
         "quality_score": 4,
@@ -357,8 +366,8 @@ PRESETS: dict[str, dict] = {
         "context": 196608,
         "kv_k": "q8_0",
         "kv_v": "q4_0",
-        "batch_size": 4096,
-        "ubatch_size": 1024,
+        "batch_size": 2048,
+        "ubatch_size": 512,
         "max_seqs": 1,
         "variant": "IQ4_NL + DFlash2 Q8",
         "quality_score": 4,
@@ -664,8 +673,20 @@ def preset_weights_gib(preset_name: str, vision: bool = False) -> float:
     return total_bytes / (1024 ** 3) + runtime
 
 
-def estimate_kv_gib(context: int, kv_k: str, kv_v: str, max_seqs: int = 1) -> float:
-    bpt = KV_BYTES_PER_TOKEN.get((kv_k, kv_v), 17_600)
+def _has_dflash2(preset_name: str) -> bool:
+    spec = PRESETS[preset_name].get("spec_type") or ""
+    return "dflash" in spec.lower()
+
+
+def kv_bytes_per_token(kv_k: str, kv_v: str, *, dflash2: bool = False) -> int:
+    base = KV_BYTES_PER_TOKEN.get((kv_k, kv_v), 17_600)
+    if dflash2:
+        base += DFLASH2_KV_BYTES_PER_TOKEN.get((kv_k, kv_v), 9_600)
+    return base
+
+
+def estimate_kv_gib(context: int, kv_k: str, kv_v: str, max_seqs: int = 1, *, dflash2: bool = False) -> float:
+    bpt = kv_bytes_per_token(kv_k, kv_v, dflash2=dflash2)
     return (context * max_seqs * bpt) / (1024 ** 3)
 
 
@@ -687,17 +708,18 @@ def fit_context(
     if available_for_kv <= 0:
         return None
     kv_k, kv_v = preset["kv_k"], preset["kv_v"]
-    bpt = KV_BYTES_PER_TOKEN.get((kv_k, kv_v), 17_600)
+    dflash2 = _has_dflash2(preset_name)
+    bpt = kv_bytes_per_token(kv_k, kv_v, dflash2=dflash2)
     max_seqs = preset.get("max_seqs", 1)
     raw_tokens = int((available_for_kv * (1024 ** 3)) / (bpt * max_seqs * 1.05))
     fitted = min(target_ctx, (raw_tokens // FIT_STEP) * FIT_STEP)
     if fitted < MIN_FIT_CONTEXT:
         if (kv_k, kv_v) != ("q4_0", "q4_0"):
-            bpt_q4 = KV_BYTES_PER_TOKEN[("q4_0", "q4_0")]
+            bpt_q4 = kv_bytes_per_token("q4_0", "q4_0", dflash2=dflash2)
             raw_q4 = int((available_for_kv * (1024 ** 3)) / (bpt_q4 * max_seqs * 1.05))
             fitted_q4 = min(target_ctx, (raw_q4 // FIT_STEP) * FIT_STEP)
             if fitted_q4 >= MIN_FIT_CONTEXT:
-                kv_gib = estimate_kv_gib(fitted_q4, "q4_0", "q4_0", max_seqs)
+                kv_gib = estimate_kv_gib(fitted_q4, "q4_0", "q4_0", max_seqs, dflash2=dflash2)
                 return {
                     "context": fitted_q4,
                     "kv_gib": round(kv_gib, 2),
@@ -708,7 +730,7 @@ def fit_context(
                     "kv_downgraded": True,
                 }
         return None
-    kv_gib = estimate_kv_gib(fitted, kv_k, kv_v, max_seqs)
+    kv_gib = estimate_kv_gib(fitted, kv_k, kv_v, max_seqs, dflash2=dflash2)
     return {
         "context": fitted,
         "kv_gib": round(kv_gib, 2),
@@ -815,7 +837,9 @@ def tailored_catalog(
             group = "too_large"
 
         vram_weights = round(fit_gpu["fixed_gib"] if fit_gpu else preset_weights_gib(preset_id, vision=vision), 1)
-        vram_kv = round(fit_gpu["kv_gib"], 1) if fit_gpu else round(estimate_kv_gib(preset["context"], preset["kv_k"], preset["kv_v"]), 1)
+        vram_kv = round(fit_gpu["kv_gib"], 1) if fit_gpu else round(
+            estimate_kv_gib(preset["context"], preset["kv_k"], preset["kv_v"], dflash2=_has_dflash2(preset_id)), 1
+        )
         vram_total = round(vram_weights + vram_kv, 1)
         headroom = round(max(0.0, gpu_total_gib - vram_total), 1)
         denom = max(1.0, gpu_total_gib)
@@ -908,8 +932,8 @@ class Config:
     register_clients: bool = True
     open_window: bool = True
     cache_ram_mib: int = 8192
-    ctx_checkpoints: int = 32
-    checkpoint_min_step: int = 1024
+    ctx_checkpoints: int = 16
+    checkpoint_min_step: int = 8192
     llama_server_bin: str = ""
     models_dir: str = ""
     extra_args: str = ""
