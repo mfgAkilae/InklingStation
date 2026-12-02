@@ -290,6 +290,65 @@ class SettingsAndSubagentTests(unittest.TestCase):
         finally:
             station.shutdown()
 
+    def test_one_click_model_switch_and_settings_preset_options(self) -> None:
+        import socket
+        import time
+
+        cfg = Config(mock=True, preset="nvfp4-dflash2-32g", api_port=0, station_port=0)
+        with socket.socket() as s1, socket.socket() as s2:
+            s1.bind(("127.0.0.1", 0))
+            s2.bind(("127.0.0.1", 0))
+            cfg.api_port = s1.getsockname()[1]
+            cfg.station_port = s2.getsockname()[1]
+        station = Station(cfg)
+        station.serve()
+        try:
+            station.supervisor.start("nvfp4-dflash2-32g")
+            headers = {"X-Station-Token": station.token, "Content-Type": "application/json"}
+
+            # Settings exposes dynamic preset_options including Cybersecurity & Uncensored models
+            req = urllib.request.Request(f"http://127.0.0.1:{cfg.station_port}/api/settings", headers=headers)
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                sdata = json.loads(resp.read())
+            opt_ids = {o["id"] for o in sdata["preset_options"]}
+            self.assertIn("cyber-iq4nl-32g", opt_ids)
+            self.assertIn("unbound-q4km-32g", opt_ids)
+            self.assertIn("unbound-q6k-32g", opt_ids)
+
+            # Reject unknown preset cleanly
+            bad = urllib.request.Request(
+                f"http://127.0.0.1:{cfg.station_port}/api/model/switch",
+                data=json.dumps({"preset": "does-not-exist"}).encode("utf-8"),
+                headers=headers,
+            )
+            with urllib.request.urlopen(bad, timeout=3) as resp:
+                bad_res = json.loads(resp.read())
+            self.assertFalse(bad_res["ok"])
+
+            # One-click switch to Cybersecurity model
+            sw = urllib.request.Request(
+                f"http://127.0.0.1:{cfg.station_port}/api/model/switch",
+                data=json.dumps({"preset": "cyber-iq4nl-32g"}).encode("utf-8"),
+                headers=headers,
+            )
+            with urllib.request.urlopen(sw, timeout=3) as resp:
+                sw_res = json.loads(resp.read())
+            self.assertTrue(sw_res["ok"])
+            self.assertEqual(sw_res["preset"], "cyber-iq4nl-32g")
+
+            deadline = time.time() + 6.0
+            while time.time() < deadline:
+                if station.supervisor.preset == "cyber-iq4nl-32g" and not station._switching_to:
+                    break
+                time.sleep(0.1)
+            self.assertEqual(station.supervisor.preset, "cyber-iq4nl-32g")
+            st = station.state_json()
+            cyber_row = next(m for m in st["catalog"] if m["id"] == "cyber-iq4nl-32g")
+            self.assertTrue(cyber_row["active"])
+            self.assertTrue(cyber_row["installed"])
+        finally:
+            station.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

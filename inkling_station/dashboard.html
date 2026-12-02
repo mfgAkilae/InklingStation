@@ -11,7 +11,8 @@
   --bg: #0d1f26; --panel: #132a33; --panel-2: #1a3540; --line: #274855; --line-strong: #396274;
   --ink: #eaf3f4; --ink-2: #a8c0c6; --ink-3: #7f9aa2;
   --data: #5cc8d6; --data-soft: rgba(92, 200, 214, .15); --grid: rgba(168, 192, 198, .16);
-  --good: #45c486; --warn: #e2a93b; --bad: #f07672;
+  --good: #45c486; --good-soft: rgba(69, 196, 134, .14); --warn: #e2a93b; --warn-soft: rgba(226, 169, 59, .15); --bad: #f07672;
+  --sub: #a78bfa; --sub-soft: rgba(167, 139, 250, .14);
   --display: "Bahnschrift", "DIN Alternate", "Segoe UI Variable Display", "Segoe UI", sans-serif;
   --body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
@@ -22,7 +23,8 @@
     --bg: #e6eeee; --panel: #fbfdfd; --panel-2: #eef4f4; --line: #cbd9da; --line-strong: #a7bec1;
     --ink: #0f2a32; --ink-2: #3d5a62; --ink-3: #5d7a83;
     --data: #0e7c8b; --data-soft: rgba(14, 124, 139, .12); --grid: rgba(15, 42, 50, .12);
-    --good: #18844d; --warn: #9a6200; --bad: #c23b38;
+    --good: #18844d; --good-soft: rgba(24, 132, 77, .12); --warn: #9a6200; --warn-soft: rgba(154, 98, 0, .12); --bad: #c23b38;
+    --sub: #6d28d9; --sub-soft: rgba(109, 40, 217, .1);
   }
 }
 * { box-sizing: border-box; }
@@ -57,6 +59,7 @@ select:disabled { opacity: .55; cursor: not-allowed; }
 .btn:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--ink-3); }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
 .btn:disabled { opacity: .5; cursor: default; }
+.btn.sm { height: 28px; padding: 0 11px; font-size: 12.5px; border-radius: 7px; }
 :focus-visible { outline: 2px solid var(--data); outline-offset: 2px; }
 
 .endpoint { margin: 14px 0 16px; display: flex; flex-wrap: wrap; gap: 8px 26px; align-items: center; padding: 9px 14px; border: 1px dashed var(--line); border-radius: 10px; color: var(--ink-2); font-size: 13px; }
@@ -244,6 +247,47 @@ select:disabled { opacity: .55; cursor: not-allowed; }
 .insp-actions .btn.primary { height: 38px; padding: 0 18px; font-size: 14px; }
 .models-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .models-panel-head p { color: var(--ink-2); font-size: 13px; margin-top: 4px; }
+
+/* ---- Specialized models area (matching Qwen Station) ---- */
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 500; border: 1px solid var(--line); background: var(--bg); color: var(--ink-2); }
+.chip.accent { border-color: rgba(92, 200, 214, .45); background: var(--data-soft); color: var(--data); }
+.pill { font: 600 10.5px var(--display); letter-spacing: .04em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-2); background: var(--panel); white-space: nowrap; }
+.pill.main { color: var(--data); border-color: rgba(92, 200, 214, .45); background: var(--data-soft); }
+.pill.sub { color: var(--sub); border-color: rgba(167, 139, 250, .45); background: var(--sub-soft); }
+.pill.decode { color: var(--good); border-color: rgba(69, 196, 134, .45); background: var(--good-soft); }
+.pill.warn { color: var(--warn); border-color: rgba(226, 169, 59, .5); background: var(--warn-soft); }
+.models-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.models-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.std-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); }
+.std-btn { height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink-2); font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: border-color .12s, background .12s, color .12s; }
+.std-btn:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
+.std-btn[data-active="true"] { border-color: rgba(92, 200, 214, .5); background: var(--data-soft); color: var(--data); font-weight: 600; cursor: default; }
+.std-btn:disabled { opacity: .65; cursor: default; }
+.models-intro { color: var(--ink-2); font-size: 12.5px; margin-bottom: 12px; }
+.model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mcard { display: flex; flex-direction: column; gap: 8px; padding: 13px 15px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); transition: border-color .15s, background .15s; min-width: 0; }
+.mcard:hover { border-color: var(--line-strong); }
+.mcard[data-active="true"] { border-color: rgba(92, 200, 214, .55); background: linear-gradient(180deg, var(--data-soft), var(--bg) 52%); }
+.mcard[data-downloading="true"] { border-color: var(--data); }
+.mcard[data-fit="false"] { opacity: .72; }
+.mcard-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mcard-top h3 { margin: 0; font: 600 14.5px var(--display); letter-spacing: .01em; color: var(--ink); }
+.mcard-state { margin-left: auto; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mcard-state[data-tone="good"] { color: var(--good); font-weight: 600; }
+.mcard-state[data-tone="busy"] { color: var(--data); font-weight: 600; }
+.mcard-state[data-tone="warn"] { color: var(--warn); font-weight: 600; }
+.mcard-desc { color: var(--ink-2); font-size: 12.5px; line-height: 1.48; margin: 0; }
+.mcard-meta { display: grid; gap: 3px; font-size: 11.5px; color: var(--ink-3); }
+.mcard-meta code { font: 11px var(--mono); color: var(--ink-2); word-break: break-all; }
+.mcard-prog { display: grid; gap: 4px; }
+.mcard-prog .meter { margin: 0; height: 6px; }
+.mcard-prog small { font: 11.5px var(--display); font-variant-numeric: tabular-nums; color: var(--data); }
+.mcard-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.mcard-specs { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.mcard-actions { display: flex; gap: 6px; align-items: center; }
+.models-foot { margin-top: 10px; color: var(--ink-3); font-size: 11.5px; }
+.models-foot code { font: 11.5px var(--mono); color: var(--ink-2); }
+@media (max-width: 860px) { .model-grid { grid-template-columns: 1fr; } }
 
 /* ---- GPU ---- */
 #gpuPanel.gpu-wide { grid-column: 1 / -1; }
@@ -461,7 +505,23 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
       <div class="tile" id="tilePrefill"><h2>Prompt prefill</h2><span class="num">–</span><p></p></div>
     </div>
 
-    <section class="panel span2" id="modelsPanel" aria-label="Models tailored for your GPU" hidden></section>
+    <section class="panel span2" id="modelsSection" aria-label="Specialized models" hidden>
+      <div class="models-head">
+        <div class="models-title">
+          <h2>Specialized models</h2>
+          <span class="chip accent" id="activeModelChip"></span>
+        </div>
+        <div class="std-bar" id="stdModels" aria-label="Standard models"></div>
+      </div>
+      <div id="modelsGpuRow" style="margin:6px 0 8px" hidden></div>
+      <p class="models-intro" id="modelsIntro">Verified Inkling 2 Mini variants (Apache-2.0, mainline inkling2_loop) that run with DFlash2 speculative decoding. Click any model to download (resumable) and load it automatically.</p>
+      <div class="model-grid" id="extraModels"></div>
+      <details class="more-models" id="otherTierModels" data-more-models="1" hidden>
+        <summary id="otherTierSummary"></summary>
+        <div class="model-grid" id="otherTierGrid" style="margin-top:10px"></div>
+      </details>
+      <p class="models-foot">All variants serve on the same API endpoint and model ID (<code>inkling-2-mini</code>), so every connected coding agent uses the active model without reconfiguration.</p>
+    </section>
 
     <section class="panel" aria-label="Recent requests">
       <h2>Recent requests</h2>
@@ -547,8 +607,17 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
 
     <div class="sheet-pane" role="tabpanel" id="pane-model" data-pane="model" aria-labelledby="tab-model" hidden>
       <h3>Model</h3>
-      <p class="lead">Context window (up to Inkling 2 Mini&#39;s native 1,048,576 tokens), concurrent slots, subagents, KV cache and speculative decoding.</p>
+      <p class="lead">Model weights (Standard, Cybersecurity &amp; Uncensored), context window (up to 1,048,576 native tokens), concurrent slots, subagents, KV cache and speculative decoding.</p>
       <div class="rows first">
+        <div class="row" data-key="preset">
+          <div>
+            <label for="modelPreset">Model / Weights</label>
+            <small>Choose any Standard, Cybersecurity, or Uncensored Inkling 2 Mini variant. Missing weights download automatically when the model restarts.</small>
+          </div>
+          <select id="modelPreset" aria-label="Model / Weights"></select>
+          <p class="err" hidden></p>
+        </div>
+
         <div class="row" data-key="context_size">
           <div>
             <label for="contextSize">Context size</label>
@@ -810,7 +879,8 @@ function render() {
   const slotsText = s.model.slots > 1 ? `, ${s.model.slots} unified slots` : "";
   const ramText = s.model.ram_cache_gib ? `, ${nf0.format(s.model.ram_cache_gib)} GiB RAM cache` : "";
   const subText = s.model.subagent_context ? ", subagents" : "";
-  $("subtitle").textContent = `26.4B Looped MoE, ${kv}, ${nf0.format(s.model.context)} tokens of context${slotsText}${subText}${ramText}${gpuShort}${build}`;
+  const variantPrefix = s.model.preset_short ? `${s.model.preset_short} · ` : "";
+  $("subtitle").textContent = `${variantPrefix}26.4B Looped MoE, ${kv}, ${nf0.format(s.model.context)} tokens of context${slotsText}${subText}${ramText}${gpuShort}${build}`;
   $("baseUrl").textContent = s.api.base_url;
   $("netUrlWrap").hidden = !s.api.network_url;
   $("netUrl").textContent = s.api.network_url || "";
@@ -876,7 +946,7 @@ function render() {
   primary.disabled = s.state === "stopping" || s.state === "preflight" || inSetup(s);
 
   renderHero(s);
-  renderModelsPanel(s);
+  renderModelsSection(s);
   renderGpu(s);
   renderTiles(s);
   renderRequests(s);
@@ -1225,22 +1295,124 @@ function renderStudio(s, mode) {
   </div>`;
 }
 
-function renderModelsPanel(s) {
-  const panel = $("modelsPanel");
-  const hide = !!(s.setup && ["checking", "needed", "running", "failed"].includes(s.setup.state)) || !(s.catalog && s.catalog.length);
-  panel.hidden = hide;
-  if (hide) return;
-  const gpuShort = s.gpu ? (s.gpu.short_name || s.gpu.name) : "your GPU";
-  const chosen = (s.catalog || []).find((m) => m.id === s.preset);
-  const html = `<div class="models-panel-head">
-      <div>
-        <h2>Inkling 2 Mini Models for ${esc(gpuShort)}</h2>
-        <p>Active model: <b>${esc(chosen ? chosen.title : s.preset)}</b>. Select any model on the left to inspect quality, VRAM footprint, drafter and download size before switching.</p>
-      </div>
-      ${renderGpuPills(s)}
+function renderModelCard(m, s, opts) {
+  const { ready, loading, busyDownload, busySwitch } = opts;
+  const toneClass = { warn: "warn", accent: "main", sub: "sub", good: "decode" };
+  const dlGb = m.missing_gb > 0 ? m.missing_gb : m.model_gb;
+  const ctxK = m.context_fit_gpu ? `${Math.round(m.context_fit_gpu / 1024)}K ctx` : "Exceeds VRAM";
+  const isLoaded = m.active && ready;
+  const isLoading = m.active && loading;
+
+  let stateLabel = `${nf1.format(dlGb)} GB download`, stateTone = "";
+  if (m.downloading) { stateLabel = "Downloading…"; stateTone = "busy"; }
+  else if (m.switching) { stateLabel = "Switching…"; stateTone = "busy"; }
+  else if (isLoaded) { stateLabel = "Loaded"; stateTone = "good"; }
+  else if (isLoading) { stateLabel = "Loading…"; stateTone = "busy"; }
+  else if (m.installed) { stateLabel = "Installed"; stateTone = "good"; }
+  else if (!m.fits_gpu) { stateLabel = "Exceeds VRAM"; stateTone = "warn"; }
+
+  let progHtml = "";
+  if (m.downloading) {
+    const done = m.progress && m.progress[0] ? m.progress[0] : 0;
+    const total = m.progress && m.progress[1] ? m.progress[1] : (m.bytes || m.model_gb * 1e9);
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    progHtml = `<div class="mcard-prog"><div class="meter"><i style="width:${pct}%"></i></div><small>${pct}% · ${nf1.format(done / 1e9)} / ${nf1.format(total / 1e9)} GB</small></div>`;
+  }
+
+  let actionHtml = "";
+  if (m.downloading) {
+    actionHtml = `<button class="btn sm" type="button" data-cancel-model="1">Cancel download</button>`;
+  } else if (m.switching) {
+    actionHtml = `<button class="btn sm" type="button" disabled>Switching…</button>`;
+  } else if (isLoaded) {
+    actionHtml = `<button class="btn sm" type="button" disabled>Loaded</button>`;
+  } else if (isLoading) {
+    actionHtml = `<button class="btn sm" type="button" disabled>Loading…</button>`;
+  } else if (m.installed) {
+    actionHtml = `<button class="btn sm primary" type="button" data-switch-model="${esc(m.id)}" ${busyDownload || busySwitch ? "disabled" : ""}>Load model</button>`;
+  } else {
+    actionHtml = `<button class="btn sm primary" type="button" data-switch-model="${esc(m.id)}" ${busyDownload || busySwitch ? "disabled" : ""}>Download &amp; load</button>`;
+  }
+
+  const reusedNote = (!m.installed && m.reused_gb > 0) ? ` (reuses ${nf1.format(m.reused_gb)} GB)` : "";
+  return `<article class="mcard" data-model-id="${esc(m.id)}" data-active="${!!m.active}" data-downloading="${!!m.downloading}" data-fit="${m.fits_gpu}">
+    <div class="mcard-top">
+      <h3>${esc(m.title)}</h3>
+      <span class="pill ${toneClass[m.tone] || "main"}">${esc(m.role_badge || m.badge || m.tier)}</span>
+      <span class="mcard-state" data-tone="${stateTone}">${esc(stateLabel)}</span>
     </div>
-    ${renderStudio(s, "live")}`;
-  if (panel.dataset.html !== html) { panel.innerHTML = html; panel.dataset.html = html; }
+    <p class="mcard-desc">${esc(m.why_choose || m.tagline || m.note)}</p>
+    <div class="mcard-meta">
+      <span>${esc(m.tradeoff || m.best_for || "")}</span>
+      <code>${esc(m.target_repo || "")}</code>
+    </div>
+    ${progHtml}
+    <div class="mcard-foot">
+      <span class="mcard-specs">${nf1.format(m.model_gb)} GB${esc(reusedNote)} · ~${nf1.format(m.total_vram_gib)} GiB VRAM · ${esc(ctxK)}</span>
+      <div class="mcard-actions">${actionHtml}</div>
+    </div>
+  </article>`;
+}
+
+function renderModelsSection(s) {
+  const section = $("modelsSection");
+  const catalog = s.catalog || [];
+  // Keep visible while running, stopped, OR actively downloading a 1-click model switch;
+  // only hide during initial first-run setup selection ("checking" / "needed") where Hero shows the full setup studio.
+  const hide = !!(s.setup && ["checking", "needed"].includes(s.setup.state)) || !catalog.length;
+  section.hidden = hide;
+  if (hide) return;
+
+  const ready = s.state === "ready";
+  const loading = ["starting", "preflight", "stopping"].includes(s.state);
+  const busyDownload = !!(s.setup && s.setup.state === "running");
+  const busySwitch = !!s.switching_to || catalog.some((m) => m.switching);
+  const active = catalog.find((m) => m.active) || catalog.find((m) => m.id === s.preset);
+  $("activeModelChip").textContent = active ? `Active: ${active.short || active.title}` : "";
+
+  const gpuShort = s.gpu ? (s.gpu.short_name || s.gpu.name) : "your GPU";
+  $("modelsIntro").textContent = `Verified Inkling 2 Mini variants (Apache-2.0, mainline inkling2_loop) tailored for ${gpuShort} with DFlash2 speculative decoding. Click any model to download (resumable) and load it automatically.`;
+
+  const gpuRow = $("modelsGpuRow");
+  const gpuHtml = renderGpuPills(s);
+  gpuRow.hidden = !gpuHtml;
+  if (gpuRow.dataset.html !== gpuHtml) { gpuRow.innerHTML = gpuHtml; gpuRow.dataset.html = gpuHtml; }
+
+  const sig = JSON.stringify({
+    state: s.state,
+    setup: s.setup && s.setup.state,
+    gpu: gpuShort,
+    switching: s.switching_to || "",
+    models: catalog.map((m) => [m.id, m.group, m.installed, m.active, m.switching, m.downloading, m.progress, m.fits_gpu]),
+  });
+  const extraBox = $("extraModels");
+  if (extraBox.dataset.sig === sig) return;
+  extraBox.dataset.sig = sig;
+
+  const tailored = catalog.filter((m) => m.group === "recommended" || m.group === "tailored");
+  const std = tailored.filter((m) => (m.category || "standard") === "standard");
+  $("stdModels").innerHTML = `<span>Standard:</span>` + std.map((m) => {
+    const isLoaded = m.active && ready;
+    const isBusy = m.downloading || m.switching || (m.active && loading);
+    const disabled = isLoaded || isBusy || busyDownload || busySwitch;
+    const dlGb = m.missing_gb > 0 ? m.missing_gb : m.model_gb;
+    const tag = isLoaded ? " · loaded" : m.downloading ? " · downloading…" : m.switching ? " · switching…"
+      : m.active && loading ? " · loading…" : m.installed ? "" : ` · ${nf1.format(dlGb)} GB`;
+    return `<button class="std-btn" type="button" data-switch-model="${esc(m.id)}" data-active="${!!m.active}" ${disabled ? "disabled" : ""} title="${esc(m.tagline || m.note)}">${esc(m.short || m.title)}${esc(tag)}</button>`;
+  }).join("");
+
+  const cardOpts = { ready, loading, busyDownload, busySwitch };
+  const extras = tailored.filter((m) => m.category === "cybersecurity" || m.category === "uncensored");
+  extraBox.innerHTML = extras.map((m) => renderModelCard(m, s, cardOpts)).join("");
+
+  const others = catalog.filter((m) => m.group !== "recommended" && m.group !== "tailored");
+  const otherWrap = $("otherTierModels");
+  otherWrap.hidden = !others.length;
+  if (others.length) {
+    otherWrap.open = !!store.showAllModels;
+    $("otherTierSummary").textContent = `Show ${others.length} more variants for other VRAM tiers (${others.map((x) => x.short || x.quant_badge || x.id).join(", ")})`;
+    $("otherTierGrid").innerHTML = others.map((m) => renderModelCard(m, s, cardOpts)).join("");
+  }
 }
 
 function renderNotice(s) {
@@ -1605,8 +1777,23 @@ function barChart(el, rates) {
 
 /* ---------- actions ---------- */
 async function act(path, body) {
-  try { await api(path, body || {}); } catch (error) { $("banner").textContent = `Action failed: ${error.message}`; $("banner").style.display = "block"; }
-  poll();
+  try {
+    const res = await api(path, body || {});
+    if (res && res.ok === false && res.error) {
+      $("banner").textContent = res.error;
+      $("banner").style.display = "block";
+      poll();
+      return false;
+    }
+    $("banner").style.display = "none";
+    poll();
+    return true;
+  } catch (error) {
+    $("banner").textContent = `Action failed: ${error.message}`;
+    $("banner").style.display = "block";
+    poll();
+    return false;
+  }
 }
 $("preset").addEventListener("change", () => {
   const s = store.state;
@@ -1657,30 +1844,25 @@ $("hero").addEventListener("keydown", (event) => { if (event.key === "Enter" && 
 document.addEventListener("toggle", (event) => {
   if (event.target && event.target.dataset && event.target.dataset.moreModels) store.showAllModels = !!event.target.open;
 }, true);
-$("modelsPanel").addEventListener("click", (event) => {
-  const catBtn = event.target.closest("[data-cat-filter]");
-  if (catBtn) {
-    store.modelCategory = catBtn.dataset.catFilter;
-    if (store.state) {
-      const cat = store.modelCategory;
-      const list = (store.state.catalog || []).filter((m) => (m.group === "recommended" || m.group === "tailored") && (cat === "all" || (m.category || "standard") === cat));
-      if (list.length && !list.some((m) => m.id === store.inspectId)) store.inspectId = list[0].id;
-      renderModelsPanel(store.state);
-    }
-    return;
-  }
+$("modelsSection").addEventListener("click", async (event) => {
   const gpuBtn = event.target.closest("[data-pick-gpu]");
   if (gpuBtn && !gpuBtn.disabled) { act("/api/gpu/select", { gpu_match: gpuBtn.dataset.pickGpu }); return; }
-  const inspectRow = event.target.closest("[data-inspect-model]");
-  if (inspectRow) {
-    store.inspectId = inspectRow.dataset.inspectModel;
-    if (store.state) renderModelsPanel(store.state);
+  const cancelBtn = event.target.closest("[data-cancel-model]");
+  if (cancelBtn) {
+    if (confirm("Cancel model download? Already downloaded files are kept and resume later.")) act("/api/setup/cancel");
     return;
   }
-  const switchBtn = event.target.closest("[data-switch-model]");
-  if (switchBtn) { pickModel(switchBtn.dataset.switchModel); return; }
-  const actBtn = event.target.closest("[data-act]");
-  if (actBtn && actBtn.dataset.act === "start") { act("/api/start", { preset: $("preset").value }); return; }
+  const btn = event.target.closest("[data-switch-model]");
+  if (!btn || btn.disabled) return;
+  const id = btn.dataset.switchModel;
+  const s = store.state;
+  const target = s && (s.catalog || []).find((m) => m.id === id);
+  if (!target) return;
+  if (s.state === "ready" && s.live && s.live.running > 0) {
+    if (!confirm(`A request is running. Stop the current model and switch to ${target.title}?`)) return;
+  }
+  btn.disabled = true;
+  if (!await act("/api/model/switch", { preset: id })) btn.disabled = false;
 });
 $("hero").addEventListener("click", (event) => {
   const catBtn = event.target.closest("[data-cat-filter]");
@@ -1852,7 +2034,9 @@ function updateSettings() {
 
   const kvLabel = $("kvCache").value === "auto" ? settingsData.preset_kv : $("kvCache").value;
   const effDraft = Number($("draftTokens").value) || settingsData.preset_draft_tokens;
-  $("sumModel").textContent = `${fmtCtxShort(effCtx)}, ${kvLabel} KV, ${effDraft} draft`
+  const selOpt = (settingsData.preset_options || []).find((o) => o.id === $("modelPreset").value);
+  const modelShort = selOpt ? selOpt.short : "";
+  $("sumModel").textContent = (modelShort ? `${modelShort} · ` : "") + `${fmtCtxShort(effCtx)}, ${kvLabel} KV, ${effDraft} draft`
     + (several ? `, ${$("slots").value} slots` : "")
     + (subNow ? ", subagents" : "")
     + ($("vision").checked ? ", vision" : "")
@@ -1908,6 +2092,29 @@ function fillSettings(data) {
   $("apiPort").value = v.api_port;
   keyDraft = undefined;
   $("stationPort").value = v.station_port;
+
+  // Model / Weights dropdown (dynamically populated with Standard, Cybersecurity & Uncensored variants)
+  const pSel = $("modelPreset");
+  if (data.preset_options && data.preset_options.length) {
+    pSel.innerHTML = "";
+    const tailoredOpts = data.preset_options.filter((o) => o.group === "recommended" || o.group === "tailored");
+    const otherOpts = data.preset_options.filter((o) => o.group !== "recommended" && o.group !== "tailored");
+    const addOptGrp = (label, list) => {
+      if (!list.length) return;
+      const g = document.createElement("optgroup");
+      g.label = label;
+      for (const o of list) {
+        const tag = o.installed ? " · Installed" : !o.fits_gpu ? " · Exceeds VRAM" : "";
+        g.appendChild(new Option(`${o.title} (${nf1.format(o.model_gb)} GB${tag})`, o.id));
+      }
+      pSel.appendChild(g);
+    };
+    addOptGrp("Standard (Tailored for GPU)", tailoredOpts.filter((o) => (o.category || "standard") === "standard"));
+    addOptGrp("Cybersecurity", tailoredOpts.filter((o) => o.category === "cybersecurity"));
+    addOptGrp("Uncensored", tailoredOpts.filter((o) => o.category === "uncensored"));
+    addOptGrp("Other VRAM tiers", otherOpts);
+  }
+  pSel.value = v.preset;
 
   // Context size dropdown vs custom input
   const ctxChoices = (data.choices && data.choices.context) || [0, 32768, 65536, 131072, 262144, 393216, 524288, 786432, 1048576];
@@ -1979,6 +2186,7 @@ async function saveSettings() {
   }
   const values = {
     ...numbers,
+    preset: $("modelPreset").value,
     api_host: chosenHost(),
     ...(keyDraft === undefined ? {} : { api_key: keyDraft }),
     kv_cache: $("kvCache").value,

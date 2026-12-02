@@ -25,6 +25,7 @@ from .config import (
     MAX_SLOTS,
     MIN_FIT_CONTEXT,
     NATIVE_MAX_CONTEXT,
+    PRESETS,
     VALID_REASONING_EFFORTS,
     Config,
 )
@@ -33,6 +34,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Applied when the model starts: changes wait for the next start while llama-server is running.
 MODEL_KEYS = (
+    "preset",
     "api_host",
     "api_port",
     "api_key",
@@ -56,6 +58,7 @@ RESTART_KEYS = ("station_port",)
 EDITABLE = MODEL_KEYS + APP_KEYS + RESTART_KEYS
 
 KINDS: dict[str, type] = {
+    "preset": str,
     "api_host": str,
     "api_port": int,
     "api_key": str,
@@ -216,6 +219,9 @@ def validate(
         if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
             return {}, "This value has the wrong type.", key
         merged[key] = value.strip() if kind is str else value
+
+    if merged["preset"] not in PRESETS:
+        return {}, f"Unknown model preset: {merged['preset']}", "preset"
 
     host = merged["api_host"]
     try:

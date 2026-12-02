@@ -71,9 +71,13 @@ class Station:
         self.supervisor = supervisor or (MockEngine(config) if config.mock else Supervisor(config))
         self.supervisor.before_start = self.apply_pending
         self.setup = Setup(config, self.supervisor.log)
-        self.setup.on_done = self._start_or_idle
+        self.setup.on_done = self._on_setup_done
         self.auto_setup = False
         self.setup_location = ""
+        self._switch_lock = threading.Lock()
+        self._switch_autostart = False
+        self._switching_to = ""
+        self._mock_installed: set[str] = {config.preset, "nvfp4-dflash2-32g", "q4xl-dflash2-32g"}
         self.gpu = gpu_monitor or (
             MockGpuMonitor(config.preset)
             if config.mock
@@ -233,6 +237,7 @@ class Station:
         catalog_card = card or (sel.get("card") if sel else None)
         preset_key = snap["preset"]
         preset = PRESETS[preset_key]
+        setup_snap = self.setup.snapshot()
         resolved_backend = snap.get("backend") or self.setup.backend or resolve_backend(self.config.backend, catalog_card)
         models_dir = Path(self.setup.location) if self.setup.location else self.config.resolved_models_dir()
         catalog = tailored_catalog(
@@ -242,6 +247,26 @@ class Station:
             vision=self.config.vision,
             spec_enabled=self.config.spec_enabled,
         )
+        downloading_active = setup_snap.get("state") == "running"
+        dl_preset = setup_snap.get("preset") or self.config.preset
+        dl_progress: list[int] | None = None
+        if downloading_active:
+            done_b, total_b = 0, 0
+            for st in setup_snap.get("steps", []):
+                if st.get("id") in ("target", "drafter") and st.get("progress"):
+                    done_b += int(st["progress"][0] or 0)
+                    total_b += int(st["progress"][1] or 0)
+            if total_b > 0:
+                dl_progress = [done_b, total_b]
+        switching_to = self._switching_to
+        for item in catalog:
+            if self.config.mock:
+                item["installed"] = item["id"] in self._mock_installed
+            is_dl = bool(downloading_active and dl_preset == item["id"])
+            item["active"] = item["id"] == preset_key
+            item["switching"] = switching_to == item["id"]
+            item["downloading"] = is_dl
+            item["progress"] = dl_progress if is_dl else None
         with self._settings_lock:
             pending_keys = sorted(self.pending)
         return {
@@ -262,6 +287,8 @@ class Station:
             "model": {
                 "id": MODEL_ID,
                 "title": MODEL_TITLE,
+                "preset_title": preset["title"],
+                "preset_short": preset.get("short") or preset["title"].split(" · ")[0],
                 "subtitle": MODEL_SUBTITLE,
                 "context": snap["context"],
                 "context_target": self.config.effective_target_context(preset_key),
@@ -308,7 +335,8 @@ class Station:
                 for k, v in PRESETS.items()
             },
             **snap,
-            "setup": self.setup.snapshot(),
+            "setup": setup_snap,
+            "switching_to": switching_to,
             "phases": sup.phases() if snap["state"] in ("starting", "preflight") else [],
             "live": self.tracker.latest if ready else None,
             "totals": self.tracker.totals() if ready else None,
@@ -342,11 +370,37 @@ class Station:
             pending = sorted(self.pending)
             after_restart = sorted(self.after_restart)
         key = saved.pop("api_key")
-        preset_key = self.supervisor.preset
+        preset_key = saved.get("preset") or self.supervisor.preset
         preset = PRESETS[preset_key]
         card = self.gpu.latest or (self.gpu.selection.get("card") if self.gpu.selection else None)
+        resolved_backend = self.supervisor.backend or self.setup.backend or resolve_backend(self.config.backend, card)
+        models_dir = Path(self.setup.location) if self.setup.location else self.config.resolved_models_dir()
+        catalog = tailored_catalog(
+            card,
+            resolved_backend,
+            models_dir=None if self.config.mock else models_dir,
+            vision=self.config.vision,
+            spec_enabled=self.config.spec_enabled,
+        )
+        preset_options = [
+            {
+                "id": m["id"],
+                "title": m["title"],
+                "short": m["short"],
+                "category": m["category"],
+                "group": m["group"],
+                "badge": m["role_badge"],
+                "model_gb": m["model_gb"],
+                "missing_gb": m["missing_gb"],
+                "installed": (m["id"] in self._mock_installed) if self.config.mock else m["installed"],
+                "fits_gpu": m["fits_gpu"],
+                "is_default": m["is_default"],
+            }
+            for m in catalog
+        ]
         return {
             "values": saved,
+            "preset_options": preset_options,
             "key_hint": settings.key_hint(key),
             "pending": pending,
             "after_restart": after_restart,
@@ -427,7 +481,10 @@ class Station:
 
     def _apply_one(self, key: str, value) -> None:
         setattr(self.config, key, value)
-        if key == "ram_cache_gib":
+        if key == "preset":
+            self.config.preset_explicit = True
+            self.supervisor.preset = value
+        elif key == "ram_cache_gib":
             self.config.cache_ram_mib = int(value) * 1024
         elif key == "api_host":
             self.config.lan = value == "0.0.0.0"
@@ -445,18 +502,100 @@ class Station:
                 self._apply_one(key, value)
             self.pending = {}
 
+    def _on_setup_done(self) -> None:
+        with self._switch_lock:
+            force_start = self._switch_autostart
+            self._switch_autostart = False
+        if force_start:
+            if not self.quit_event.is_set():
+                self.supervisor.start(self.setup.preset or self.config.preset)
+            return
+        self._start_or_idle()
+
+    def switch_model(self, preset_id: str) -> dict:
+        """One-click download (if needed) and load of any Standard, Cybersecurity, or Uncensored model."""
+        if preset_id not in PRESETS:
+            return {"ok": False, "error": f"Unknown model preset: {preset_id}"}
+        preset = PRESETS[preset_id]
+        with self._switch_lock:
+            if self.setup.state == "running" or self._switching_to:
+                return {"ok": False, "error": "Another model switch or download is already in progress."}
+            backend = self.setup.backend or self.supervisor.backend or resolve_backend(self.config.backend, self.gpu.latest)
+            if self.config.mock:
+                installed = preset_id in self._mock_installed
+                self._mock_installed.add(preset_id)
+            else:
+                install = provision.check_installation(self.config, preset_id, backend=backend)
+                installed = bool(install["ready"])
+                if not installed:
+                    disk_err = self.setup.disk_check_for_preset(preset_id, backend=backend)
+                    if disk_err:
+                        return {"ok": False, "error": disk_err}
+            if not self.config.mock:
+                try:
+                    save_settings({"preset": preset_id}, self.settings_file)
+                except (OSError, ValueError) as exc:
+                    return {"ok": False, "error": f"The settings file could not be written: {exc}"}
+            with self._settings_lock:
+                self.config.preset = preset_id
+                self.config.preset_explicit = True
+                self.pending.pop("preset", None)
+            self._switching_to = preset_id
+            repo = ARTIFACTS[preset["target"]]["repo"]
+            self.supervisor.log.add(f"--- Switching model to {preset['title']} ({repo})", "step")
+
+        def _worker() -> None:
+            try:
+                if self._model_busy():
+                    self.supervisor.stop()
+                    self.quit_event.wait(1.5)
+                if self.quit_event.is_set():
+                    return
+                self.apply_pending()
+                self.supervisor.preset = preset_id
+                self.setup.preset = preset_id
+                if not self.config.mock:
+                    cur_backend = self.setup.backend or self.supervisor.backend or resolve_backend(self.config.backend, self.gpu.latest)
+                    ready_now = provision.check_installation(self.config, preset_id, backend=cur_backend)["ready"]
+                    if not ready_now:
+                        with self._switch_lock:
+                            self._switch_autostart = True
+                        target_dir = self.setup.location or str(self.config.resolved_models_dir())
+                        err = self.setup.start(target_dir, preset_name=preset_id)
+                        if err:
+                            with self._switch_lock:
+                                self._switch_autostart = False
+                            self.supervisor.log.add(f"Model download could not start: {err}", "error")
+                        return
+                self.supervisor.start(preset_id)
+            finally:
+                with self._switch_lock:
+                    if self._switching_to == preset_id:
+                        self._switching_to = ""
+
+        threading.Thread(target=_worker, name="model-switch", daemon=True).start()
+        return {"ok": True, "action": "loading" if installed else "downloading", "preset": preset_id}
+
     def restart_model(self) -> None:
         self.supervisor.stop()
         # Give Windows WDDM / NVIDIA driver a short moment to reclaim VRAM before measuring free VRAM again
         self.quit_event.wait(2.5)
         if not self.quit_event.is_set():
             self.apply_pending()
-            preset = self.supervisor.preset
+            preset = self.config.preset
+            self.supervisor.preset = preset
             if not self.config.mock:
                 backend = self.setup.backend or resolve_backend(self.config.backend, self.gpu.latest)
                 install = provision.check_installation(self.config, preset, backend=backend)
                 if not install["ready"]:
-                    self.setup.check(preset)
+                    with self._switch_lock:
+                        self._switch_autostart = True
+                    target_dir = self.setup.location or str(self.config.resolved_models_dir())
+                    err = self.setup.start(target_dir, preset_name=preset)
+                    if err:
+                        with self._switch_lock:
+                            self._switch_autostart = False
+                        self.setup.check(preset)
                     return
             self.supervisor.start(preset)
 
@@ -799,6 +938,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/restart":
             threading.Thread(target=station.restart_model, name="restart", daemon=True).start()
             self._json(200, {"ok": True})
+        elif url.path == "/api/model/switch":
+            preset_id = str(payload.get("preset") or "").strip()
+            self._json(200, station.switch_model(preset_id))
         elif url.path == "/api/stop":
             threading.Thread(target=sup.stop, name="stop", daemon=True).start()
             self._json(200, {"ok": True})

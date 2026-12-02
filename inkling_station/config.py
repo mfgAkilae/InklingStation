@@ -191,6 +191,14 @@ ARTIFACTS: dict[str, dict] = {
         "bytes": 17_782_517_280,
         "role": "target",
     },
+    "target_unbound_q6_k": {
+        "repo": UNBOUND_REPO,
+        "rev": UNBOUND_REV,
+        "remote": "Inkling-2-Mini-Unbound-v3.1-Q6_K.gguf",
+        "local": "Inkling-2-Mini-Unbound-v3.1-Q6_K.gguf",
+        "bytes": 23_640_831_648,
+        "role": "target",
+    },
     "target_unbound_iq3_m": {
         "repo": UNBOUND_REPO,
         "rev": UNBOUND_REV,
@@ -701,9 +709,11 @@ PRESETS: dict[str, dict] = {
     # ---- Cybersecurity (Authorized Security Research, Red-Team & Detection Engineering) ----
     "cyber-iq4nl-32g": {
         "category": "cybersecurity",
+        "tone": "warn",
+        "short": "Cyber IQ4_NL",
         "title": "Cyber IQ4_NL · Security & Red-Team",
         "quant_badge": "CYBER IQ4",
-        "badge": "Cybersecurity",
+        "badge": "Cybersecurity · Red-Team",
         "label": "[24-32 GB] Cyber IQ4_NL + DFlash2 Q8 (262K, Security)",
         "tier": "32gb",
         "min_vram_gib": 22,
@@ -735,9 +745,11 @@ PRESETS: dict[str, dict] = {
     },
     "cyber-iq3-16g": {
         "category": "cybersecurity",
+        "tone": "warn",
+        "short": "Cyber IQ3_XXS",
         "title": "Cyber UD-IQ3_XXS · 16 GB Security",
         "quant_badge": "CYBER IQ3",
-        "badge": "16 GB Cyber",
+        "badge": "Cybersecurity · 16 GB",
         "label": "[16 GB] Cyber IQ3_XXS + DFlash2 Q4 (64K, Security)",
         "tier": "16gb",
         "min_vram_gib": 14,
@@ -768,9 +780,11 @@ PRESETS: dict[str, dict] = {
     },
     "cyber-q2xl-12g": {
         "category": "cybersecurity",
+        "tone": "warn",
+        "short": "Cyber Q2_K_XL",
         "title": "Cyber UD-Q2_K_XL · 12 GB Security",
         "quant_badge": "CYBER Q2",
-        "badge": "12 GB Cyber",
+        "badge": "Cybersecurity · 12 GB",
         "label": "[12-16 GB] Cyber Q2_K_XL + DFlash2 Q4 (64-128K, Security)",
         "tier": "12gb",
         "min_vram_gib": 11,
@@ -802,6 +816,8 @@ PRESETS: dict[str, dict] = {
     # ---- Uncensored & Anti-Overthink (Abliterated / Unbound) ----
     "unbound-q4km-32g": {
         "category": "uncensored",
+        "tone": "accent",
+        "short": "Unbound v3.1 Q4",
         "title": "Unbound v3.1 Q4_K_M · Uncensored + Prime",
         "quant_badge": "UNBOUND Q4",
         "badge": "Uncensored · Fast Think",
@@ -836,9 +852,11 @@ PRESETS: dict[str, dict] = {
     },
     "uncensored-q4k-32g": {
         "category": "uncensored",
+        "tone": "sub",
+        "short": "Uncensored AD-Q4",
         "title": "Uncensored AD-Q4_K · Adaptive 4-Bit",
         "quant_badge": "UNCENS Q4",
-        "badge": "Uncensored · 24-32 GB",
+        "badge": "Uncensored · Compact 4-Bit",
         "label": "[24-32 GB] Uncensored AD-Q4_K + DFlash2 Q8 (262K)",
         "tier": "24gb",
         "min_vram_gib": 20,
@@ -868,11 +886,48 @@ PRESETS: dict[str, dict] = {
         "tradeoff": "Retains base Inkling 2 Mini's standard thinking verbosity (choose Unbound v3.1 if you also want the Prime anti-overthink add-on).",
         "note": "AtomicChat Uncensored AD-Q4_K (16.5 GB) + DFlash2 Q8 — compact 4-bit uncensored build for 24–32 GB GPUs.",
     },
+    "unbound-q6k-32g": {
+        "category": "uncensored",
+        "tone": "good",
+        "short": "Unbound v3.1 Q6_K",
+        "title": "Unbound v3.1 Q6_K · High Precision",
+        "quant_badge": "UNBOUND Q6",
+        "badge": "Uncensored · High Precision",
+        "label": "[32 GB] Unbound v3.1 Q6_K + DFlash2 Q8 (262K, High Precision)",
+        "tier": "32gb",
+        "min_vram_gib": 28,
+        "target": "target_unbound_q6_k",
+        "drafter": "dflash2_q8",
+        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
+        "spec_type": "ngram-mod,draft-dflash2",
+        "draft_n_max": 7,
+        "context": 262144,
+        "kv_k": "q8_0",
+        "kv_v": "q4_0",
+        "batch_size": 2048,
+        "ubatch_size": 512,
+        "max_seqs": 1,
+        "variant": "Unbound v3.1 Q6_K + DFlash2 Q8",
+        "quality_score": 5,
+        "quality_label": "Near-Lossless 6-Bit + Prime anti-overthink",
+        "speed_score": 4,
+        "speed_label": "Fast · 6-bit precision + shorter thinking + DFlash2 Q8",
+        "tagline": "Highest-precision uncensored build on 32 GB GPUs: near-lossless 6-bit Unbound v3.1 weights with the Prime anti-overthink add-on.",
+        "why_choose": (
+            "From nokeepai/Inkling-2-Mini-Unbound-GGUF v3.1 (Apache-2.0): upgrades routed experts and attention matrices to 6-bit (23.6 GB) "
+            "for sharper code, cleaner long prose, and minimal quantization drift while keeping the Prime anti-overthink speed-up and full 262K context on RTX 5090."
+        ),
+        "best_for": "Complex refactors, security research, and long technical writing on 32 GB GPUs where you want maximum uncensored precision.",
+        "tradeoff": "23.6 GB weights (~28.7 GiB total VRAM at 262K with q8_0/q4_0 KV; use q4_0/q4_0 KV for extra headroom).",
+        "note": "Near-lossless 6-bit Unbound v3.1 (23.6 GB, uncensored + Prime anti-overthink) + DFlash2 Q8 for 32 GB GPUs.",
+    },
     "uncensored-iq3-16g": {
         "category": "uncensored",
+        "tone": "sub",
+        "short": "Uncensored IQ3",
         "title": "Uncensored AD-IQ3_XXS · 16 GB DFlash2",
         "quant_badge": "UNCENS IQ3",
-        "badge": "16 GB Uncensored",
+        "badge": "Uncensored · 16 GB",
         "label": "[16 GB] Uncensored IQ3_XXS + DFlash2 Q4 (48K)",
         "tier": "16gb",
         "min_vram_gib": 14,
@@ -903,9 +958,11 @@ PRESETS: dict[str, dict] = {
     },
     "unbound-iq3m-16g": {
         "category": "uncensored",
+        "tone": "accent",
+        "short": "Unbound v3.1 IQ3",
         "title": "Unbound v3.1 IQ3_M · 16 GB Anti-Overthink",
         "quant_badge": "UNBOUND IQ3",
-        "badge": "16 GB Fast Think",
+        "badge": "Uncensored · Fast Think",
         "label": "[16 GB] Unbound v3.1 IQ3_M + ngram-mod (48K, Anti-Overthink)",
         "tier": "16gb",
         "min_vram_gib": 15,
@@ -936,9 +993,11 @@ PRESETS: dict[str, dict] = {
     },
     "uncensored-iq2-12g": {
         "category": "uncensored",
+        "tone": "sub",
+        "short": "Uncensored IQ2",
         "title": "Uncensored AD-IQ2_M · 12 GB Compact",
         "quant_badge": "UNCENS IQ2",
-        "badge": "12 GB Uncensored",
+        "badge": "Uncensored · 12 GB",
         "label": "[12-16 GB] Uncensored AD-IQ2_M + DFlash2 Q4 (64-128K)",
         "tier": "12gb",
         "min_vram_gib": 10,
@@ -1200,12 +1259,12 @@ def tailored_catalog(
         "32gb": (
             (
                 "nvfp4-dflash2-32g", "q8xl-dflash2-32g", "q4xl-dflash2-32g", "q4xl-dspark-32g",
-                "cyber-iq4nl-32g", "unbound-q4km-32g", "uncensored-q4k-32g", "iq3-dflash2",
+                "cyber-iq4nl-32g", "unbound-q4km-32g", "uncensored-q4k-32g", "unbound-q6k-32g", "iq3-dflash2",
             )
             if blackwell
             else (
                 "q4xl-dflash2-32g", "q8xl-dflash2-32g", "iq4nl-dflash2-24g", "q4xl-dspark-32g",
-                "cyber-iq4nl-32g", "unbound-q4km-32g", "uncensored-q4k-32g", "iq3-dflash2",
+                "cyber-iq4nl-32g", "unbound-q4km-32g", "uncensored-q4k-32g", "unbound-q6k-32g", "iq3-dflash2",
             )
         ),
         "24gb": (
@@ -1305,10 +1364,20 @@ def tailored_catalog(
                 "while dedicating 100% of VRAM to higher-precision weights and context."
             ),
         }.get(spec_effective, "Speculative decoding is disabled (--no-spec); every token runs a standard target pass.")
+        short_label = preset.get("short") or preset["title"].split(" · ")[0]
+        tone = preset.get("tone") or (
+            "warn" if preset.get("category") == "cybersecurity"
+            else "sub" if preset.get("category") == "uncensored"
+            else ("accent" if preset_id == default_id else "good")
+        )
         items.append({
             "id": preset_id,
             "category": preset.get("category", "standard"),
+            "short": short_label,
+            "tone": tone,
             "title": preset["title"],
+            "bytes": total_model_bytes,
+            "missing_bytes": missing_bytes,
             "quant_badge": preset["quant_badge"],
             "label": preset["label"],
             "badge": "Default" if preset_id == default_id else preset["badge"],

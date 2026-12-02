@@ -135,12 +135,19 @@ class FitContextTests(unittest.TestCase):
         self.assertIn("cyber-iq4nl-32g", tailored_5090)
         self.assertIn("unbound-q4km-32g", tailored_5090)
         self.assertIn("uncensored-q4k-32g", tailored_5090)
+        self.assertIn("unbound-q6k-32g", tailored_5090)
         self.assertIn("iq3-dflash2", tailored_5090)
         by_id_5090 = {m["id"]: m for m in cat_5090}
         self.assertEqual(by_id_5090["nvfp4-dflash2-32g"]["category"], "standard")
         self.assertEqual(by_id_5090["cyber-iq4nl-32g"]["category"], "cybersecurity")
         self.assertEqual(by_id_5090["unbound-q4km-32g"]["category"], "uncensored")
         self.assertEqual(by_id_5090["uncensored-q4k-32g"]["category"], "uncensored")
+        self.assertEqual(by_id_5090["unbound-q6k-32g"]["category"], "uncensored")
+        specialized_5090 = [
+            m for m in cat_5090
+            if m["group"] in ("recommended", "tailored") and m["category"] in ("cybersecurity", "uncensored")
+        ]
+        self.assertEqual(len(specialized_5090), 4)  # Balanced 2x2 Specialized models grid on 32 GB GPUs
 
         amd_6800 = {"name": "AMD Radeon RX 6800 XT", "vendor": "amd", "mem_total": 16384.0, "mem_free": 15200.0}
         cat_6800 = tailored_catalog(amd_6800, "vulkan")
@@ -260,12 +267,16 @@ class CommandBuilderAndAssetsTests(unittest.TestCase):
                 )
 
     def test_cybersecurity_and_uncensored_presets_fit_their_tiers(self) -> None:
-        # 32 GB RTX 5090 (28 GiB free)
+        # 32 GB RTX 5090 (28 GiB free for 4-bit, 30.5 GiB clean for 6-bit high precision)
         for pid in ("cyber-iq4nl-32g", "unbound-q4km-32g", "uncensored-q4k-32g"):
             fit = fit_context(28.0 * 1024, pid, os_headroom_gib=0.85)
             self.assertIsNotNone(fit, pid)
             assert fit is not None
             self.assertEqual(fit["context"], 262144, pid)
+        fit_q6 = fit_context(30.5 * 1024, "unbound-q6k-32g", os_headroom_gib=0.85)
+        self.assertIsNotNone(fit_q6)
+        assert fit_q6 is not None
+        self.assertEqual(fit_q6["context"], 262144)
         # 16 GB RX 6800 XT (15.2 GiB free)
         for pid, min_ctx in (("cyber-iq3-16g", 65536), ("uncensored-iq3-16g", 32768), ("unbound-iq3m-16g", 40960)):
             fit = fit_context(15.2 * 1024, pid, os_headroom_gib=0.85)

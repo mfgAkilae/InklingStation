@@ -15,7 +15,7 @@ Built with the same live dashboard and single-file executable workflow as [`mfgA
 
 ## Install on Windows
 
-1. Download **`Inkling-Station-Setup-0.9.0.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
+1. Download **`Inkling-Station-Setup-0.10.0.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
    - SmartScreen warns because the executable is unsigned: click **More info**, then **Run anyway**.
 2. On startup, Inkling Station discovers every GPU in your machine, automatically selects the relevant discrete GPU, and opens the setup window **before downloading anything**.
 3. Pick from the **GPU-tailored models** presented directly in the Model Studio — filterable by **Standard**, **Cybersecurity**, and **Uncensored** (keeping the recommended default or switching to Max Quality, Balanced 4-Bit, Cyber IQ4_NL/IQ3, Unbound v3.1 Anti-Overthink, AtomicChat Uncensored, DSpark A/B, or Compact / 128K), choose your model folder (defaults to `<largest-local-drive>:\InklingStation\models`), and click **Download & set up**:
@@ -31,12 +31,12 @@ Inkling-Station.exe --uninstall
 
 ## Install on Linux
 
-1. Download **`Inkling-Station-0.9.0-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
+1. Download **`Inkling-Station-0.10.0-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
 2. Make it executable and start it:
 
 ```sh
-chmod +x Inkling-Station-0.9.0-x86_64.AppImage
-./Inkling-Station-0.9.0-x86_64.AppImage
+chmod +x Inkling-Station-0.10.0-x86_64.AppImage
+./Inkling-Station-0.10.0-x86_64.AppImage
 ```
 
 On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup` (or pass `--preset <id>` after checking `--list-presets`).
@@ -93,20 +93,21 @@ At every launch, Inkling Station enumerates **all physical GPUs** (NVIDIA via `n
 | **`q2xl-dflash2-12g`** *(12 GB Default)* | `UD-Q2_K_XL` (9.1 GB) + `DFlash2 Q4` (0.30 GB) | `ngram-mod,draft-dflash2` | `q8_0/q4_0` | **64–128K** | Best 2-bit XL quality for 12 GB GPUs, or 128K + Vision on 16 GB |
 | `iq2-128k-dflash2` | `UD-IQ2_XXS` (8.5 GB) + `DFlash2 Q8` (0.54 GB) | `ngram-mod,draft-dflash2` | `q8_0/q8_0` | **96–128K** | Smallest 8.5 GB footprint for maximum context headroom |
 
-### Cybersecurity & Uncensored Variants (Apache-2.0, DFlash2 Compatible)
+### Specialized Models — One-Click Download & Load (Apache-2.0, DFlash2 Compatible)
 
-All community checkpoints are GGUF v3 header-verified mainline `inkling2_loop` models (`context_length = 1,048,576`, `vocab = 200,058`) and work directly with stock `llama.cpp b12905` + `DFlash2` speculative decoding:
+Just like Qwen Station, the live dashboard includes a dedicated **Specialized models** card grid (with a **Standard** quick-switch pill bar and live inline download progress) plus a dynamic **Model / Weights** selector under **Settings**. Every variant serves on the same API endpoint and model ID (`inkling-2-mini`), and every community checkpoint is GGUF v3 header-verified (`general.architecture=inkling2_loop`, `context_length=1,048,576`, `vocab=200,058`) for stock `llama.cpp b12905` + `DFlash2`:
 
 | Category | Preset | Model + Drafter | GPU Tier | Target ctx | Highlights |
 |---|---|---|---|---:|---|
-| **Cybersecurity** | `cyber-iq4nl-32g` | `sergiogmn` `Cyber IQ4_NL` (17.6 GB) + `DFlash2 Q8` | 24–32 GB | **262K** | Surgical 0.0065% edit (20/704 tensors) for authorized security research & red-team engineering |
-| **Cybersecurity** | `cyber-iq3-16g` | `Saiko016` `Cyber UD-IQ3_XXS` (11.6 GB) + `DFlash2 Q4` | 16 GB | **64K** | 16 GB Cybersecurity build (RX 6800 XT / RTX 4080/5080) with DFlash2 acceleration |
-| **Cybersecurity** | `cyber-q2xl-12g` | `Saiko016` `Cyber UD-Q2_K_XL` (9.1 GB) + `DFlash2 Q4` | 12–16 GB | **64–128K** | Compact Cybersecurity build for 12 GB GPUs or 128K log triage on 16 GB |
+| **Cybersecurity · Red-Team** | `cyber-iq4nl-32g` | `sergiogmn` `Cyber IQ4_NL` (17.6 GB) + `DFlash2 Q8` | 24–32 GB | **262K** | Surgical 0.0065% edit (20/704 tensors) for authorized security research & red-team engineering |
+| **Cybersecurity · 16 GB** | `cyber-iq3-16g` | `Saiko016` `Cyber UD-IQ3_XXS` (11.6 GB) + `DFlash2 Q4` | 16 GB | **64K** | 16 GB Cybersecurity build (RX 6800 XT / RTX 4080/5080) with DFlash2 acceleration |
+| **Cybersecurity · 12 GB** | `cyber-q2xl-12g` | `Saiko016` `Cyber UD-Q2_K_XL` (9.1 GB) + `DFlash2 Q4` | 12–16 GB | **64–128K** | Compact Cybersecurity build for 12 GB GPUs or 128K log triage on 16 GB |
 | **Uncensored · Fast Think** | `unbound-q4km-32g` | `nokeepai` `Unbound v3.1 Q4_K_M` (17.8 GB) + `DFlash2 Q8` | 24–32 GB | **262K** | Conversation-aware abliteration + Prime anti-overthinking add-on for faster reasoning |
+| **Uncensored · High Precision** | `unbound-q6k-32g` | `nokeepai` `Unbound v3.1 Q6_K` (23.6 GB) + `DFlash2 Q8` | 32 GB | **262K** | Near-lossless 6-bit uncensored + Prime anti-overthink for RTX 5090 / 32 GB GPUs |
 | **Uncensored · Fast Think** | `unbound-iq3m-16g` | `nokeepai` `Unbound v3.1 IQ3_M` (13.3 GB) + `ngram-mod` | 16 GB | **48K** | Higher 3-bit Unbound v3.1 quality + Prime anti-overthink in 16 GB |
-| **Uncensored** | `uncensored-q4k-32g` | `AtomicChat` `Uncensored AD-Q4_K` (16.5 GB) + `DFlash2 Q8` | 24–32 GB | **262K** | Compact 16.5 GB Adaptive-Dynamic 4-bit uncensored build (1.76M+ downloads) |
-| **Uncensored** | `uncensored-iq3-16g` | `AtomicChat` `Uncensored AD-IQ3_XXS` (12.7 GB) + `DFlash2 Q4` | 16 GB | **48K** | 16 GB Adaptive-Dynamic uncensored build with DFlash2 Q4 |
-| **Uncensored** | `uncensored-iq2-12g` | `AtomicChat` `Uncensored AD-IQ2_M` (8.7 GB) + `DFlash2 Q4` | 12–16 GB | **64–128K** | Compact 8.7 GB uncensored build for 12 GB GPUs or 128K on 16 GB |
+| **Uncensored · Compact 4-Bit** | `uncensored-q4k-32g` | `AtomicChat` `Uncensored AD-Q4_K` (16.5 GB) + `DFlash2 Q8` | 24–32 GB | **262K** | Compact 16.5 GB Adaptive-Dynamic 4-bit uncensored build (1.76M+ downloads) |
+| **Uncensored · 16 GB** | `uncensored-iq3-16g` | `AtomicChat` `Uncensored AD-IQ3_XXS` (12.7 GB) + `DFlash2 Q4` | 16 GB | **48K** | 16 GB Adaptive-Dynamic uncensored build with DFlash2 Q4 |
+| **Uncensored · 12 GB** | `uncensored-iq2-12g` | `AtomicChat` `Uncensored AD-IQ2_M` (8.7 GB) + `DFlash2 Q4` | 12–16 GB | **64–128K** | Compact 8.7 GB uncensored build for 12 GB GPUs or 128K on 16 GB |
 
 ---
 

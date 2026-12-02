@@ -237,6 +237,32 @@ class Setup:
             self.state = "done" if install["ready"] else "needed"
         return self.state
 
+    def disk_check_for_preset(self, preset_name: str, backend: str | None = None) -> str:
+        """Return '' if preset_name is already installed or enough disk space is free, else an error message."""
+        resolved_backend = backend or self.backend or "vulkan"
+        install = provision.check_installation(self.config, preset_name, backend=resolved_backend)
+        missing_bytes = sum(ARTIFACTS[k]["bytes"] for k in install["missing_models"])
+        if not install["llama_server_ok"]:
+            missing_bytes += 700_000_000 if resolved_backend == "cuda" else 60_000_000
+        if missing_bytes <= 0:
+            return ""
+        models_dir = Path(self.location or suggest_location(self.config))
+        probe = models_dir
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            free = shutil.disk_usage(probe).free
+        except OSError:
+            return f"The storage folder {probe} is not reachable."
+        needed = missing_bytes + (1 << 30)  # download + 1 GiB safety headroom
+        if free < needed:
+            title = PRESETS[preset_name]["title"]
+            return (
+                f"Only {free / 1e9:.1f} GB free in {probe}. "
+                f"{title} needs about {missing_bytes / 1e9:.1f} GB to download."
+            )
+        return ""
+
     def start(self, location: str = "", preset_name: str | None = None) -> str:
         with self._lock:
             if self.state == "running":
