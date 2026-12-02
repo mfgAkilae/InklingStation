@@ -219,6 +219,29 @@ class ClientsTests(unittest.TestCase):
             self.assertTrue(loaded["existing"])
             self.assertIn("inkling", loaded["provider"])
 
+    def test_launch_window_disables_browser_gpu_context(self) -> None:
+        from unittest import mock as umock
+        from inkling_station import app as station_app
+
+        captured: list[list[str]] = []
+
+        def fake_popen(args, **_kwargs):
+            captured.append(list(args))
+            return umock.MagicMock()
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_edge = Path(td) / "msedge.exe"
+            fake_edge.write_bytes(b"")
+            with umock.patch.object(station_app, "_app_browsers", return_value=[fake_edge]), \
+                 umock.patch.object(station_app.subprocess, "Popen", side_effect=fake_popen):
+                station_app.launch_window("http://127.0.0.1:8011/")
+
+        self.assertEqual(len(captured), 1)
+        cmd = captured[0]
+        self.assertIn("--disable-gpu", cmd)
+        self.assertIn("--disable-gpu-compositing", cmd)
+        self.assertIn("--disable-extensions", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

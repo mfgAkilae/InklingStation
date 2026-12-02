@@ -466,6 +466,9 @@ def launch_window(url: str) -> tuple[subprocess.Popen | None, bool | None]:
             f"--user-data-dir={profile}",
             "--no-first-run",
             "--no-default-browser-check",
+            "--disable-gpu",
+            "--disable-gpu-compositing",
+            "--disable-extensions",
             "--window-size=1340,920",
         ]
         try:

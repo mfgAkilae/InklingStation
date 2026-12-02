@@ -15,7 +15,7 @@ Built with the same live dashboard and single-file executable workflow as [`mfgA
 
 ## Install on Windows
 
-1. Download **`Inkling-Station-Setup-0.7.0.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
+1. Download **`Inkling-Station-Setup-0.7.1.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
    - SmartScreen warns because the executable is unsigned: click **More info**, then **Run anyway**.
 2. On startup, Inkling Station discovers every GPU in your machine, automatically selects the relevant discrete GPU, and opens the setup window **before downloading anything**.
 3. Pick from the **GPU-tailored models** presented directly in the setup card (keeping the recommended default or switching to Max Quality, Balanced 4-Bit, Max 3-Bit, DSpark A/B, or Compact / 128K), choose your model folder (defaults to `<largest-local-drive>:\InklingStation\models`), and click **Download & set up**:
@@ -31,12 +31,12 @@ Inkling-Station.exe --uninstall
 
 ## Install on Linux
 
-1. Download **`Inkling-Station-0.7.0-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
+1. Download **`Inkling-Station-0.7.1-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
 2. Make it executable and start it:
 
 ```sh
-chmod +x Inkling-Station-0.7.0-x86_64.AppImage
-./Inkling-Station-0.7.0-x86_64.AppImage
+chmod +x Inkling-Station-0.7.1-x86_64.AppImage
+./Inkling-Station-0.7.1-x86_64.AppImage
 ```
 
 On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup` (or pass `--preset <id>` after checking `--list-presets`).
@@ -110,7 +110,7 @@ Once the server reaches `ready`, Inkling Station automatically registers the mod
 2. **Mainline GGUF Layout Enforcement**: Pulls official `ggml-org` GGUFs or `Mainline_Support/*.gguf_file` from `unsloth/Inkling-2-Mini-GGUF` (including the mainline DSpark file), avoiding Unsloth Studio layout mismatches and `markov_w1.weight has wrong shape` errors.
 3. **SWA-1024 Prefix Cache Checkpoints**: Launches with `--cache-ram 8192 --ctx-checkpoints 16 --checkpoint-min-step 8192` so warm multi-turn agent tool calls reuse the prefix cache across sliding-window boundaries without excessive cold-prefill sync stalls.
 4. **GPU-Side Speculative Sampling & CUDA Optimizations**: Launches with `--backend-sampling --temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0 --repeat-penalty 1.0 --jinja --reasoning on` (avoiding 200,058-vocab CPU logit sorting every speculative verification round) plus `GGML_CUDA_PDL=1` and `GGML_CUDA_GRAPH_OPT=1` on CUDA, and disables conflicting implicit Vulkan overlays (`VK_LOADER_LAYERS_DISABLE=~implicit~`) on Windows Vulkan.
-5. **Live Streaming Telemetry**: Combines `GET /slots` with `slot print_timing` logs and `/metrics` so the dashboard reports real-time decode and prefill `tok/s`, active token counts, and trimmed per-position speculative acceptance bars during streaming without completion-flush spikes.
+5. **Live Streaming Telemetry & Zero-GPU Dashboard Window**: Combines `GET /slots` with `slot print_timing` logs and `/metrics` for real-time decode/prefill `tok/s` without completion spikes, and launches the standalone Chromium/Edge dashboard window with `--disable-gpu --disable-gpu-compositing --disable-extensions` so the UI never consumes VRAM or an extra WDDM/NVRM GPU context on the inference GPU.
 6. **Vision Off by Default for Coding**: Saves ~640 MiB VRAM (`mmproj-F16.gguf`) for context and drafters; opt in anytime with `--vision`.
 
 ---
