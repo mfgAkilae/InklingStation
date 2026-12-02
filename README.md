@@ -15,7 +15,7 @@ Built with the same live dashboard and single-file executable workflow as [`mfgA
 
 ## Install on Windows
 
-1. Download **`Inkling-Station-Setup-0.10.0.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
+1. Download **`Inkling-Station-Setup-0.10.1.exe`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest) and run it.
    - SmartScreen warns because the executable is unsigned: click **More info**, then **Run anyway**.
 2. On startup, Inkling Station discovers every GPU in your machine, automatically selects the relevant discrete GPU, and opens the setup window **before downloading anything**.
 3. Pick from the **GPU-tailored models** presented directly in the Model Studio — filterable by **Standard**, **Cybersecurity**, and **Uncensored** (keeping the recommended default or switching to Max Quality, Balanced 4-Bit, Cyber IQ4_NL/IQ3, Unbound v3.1 Anti-Overthink, AtomicChat Uncensored, DSpark A/B, or Compact / 128K), choose your model folder (defaults to `<largest-local-drive>:\InklingStation\models`), and click **Download & set up**:
@@ -31,12 +31,12 @@ Inkling-Station.exe --uninstall
 
 ## Install on Linux
 
-1. Download **`Inkling-Station-0.10.0-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
+1. Download **`Inkling-Station-0.10.1-x86_64.AppImage`** from the [Releases page](https://github.com/mfgAkilae/InklingStation/releases/latest).
 2. Make it executable and start it:
 
 ```sh
-chmod +x Inkling-Station-0.10.0-x86_64.AppImage
-./Inkling-Station-0.10.0-x86_64.AppImage
+chmod +x Inkling-Station-0.10.1-x86_64.AppImage
+./Inkling-Station-0.10.1-x86_64.AppImage
 ```
 
 On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup` (or pass `--preset <id>` after checking `--list-presets`).

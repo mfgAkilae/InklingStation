@@ -415,6 +415,7 @@ PRESETS: dict[str, dict] = {
         "note": "Unsloth Dynamic 4-bit XL (17.6 GB) + DFlash2 Q8 + ngram-mod. Great universal 4-bit choice for 24-32 GB NVIDIA & AMD GPUs.",
     },
     "q4xl-dspark-32g": {
+        "short": "Q4_K_XL · DSpark",
         "title": "UD-Q4_K_XL · DSpark Drafter",
         "quant_badge": "DSpark",
         "badge": "Drafter A/B",
@@ -546,6 +547,7 @@ PRESETS: dict[str, dict] = {
         "note": "16 GB sweet spot (RX 6800 XT, RTX 4080/5080): 11.7 GB 3-bit target + DFlash2 Q4 + ngram-mod, up to 64K context.",
     },
     "iq3-dflash2-q8": {
+        "short": "IQ3 + Q8 Draft",
         "title": "UD-IQ3_XXS · Q8_0 Drafter",
         "quant_badge": "IQ3 + Q8 Draft",
         "badge": "Higher Acceptance",
@@ -578,6 +580,7 @@ PRESETS: dict[str, dict] = {
         "note": "Upgrades the drafter to near-lossless Q8_0 (538 MB) for higher draft acceptance inside 16 GB VRAM.",
     },
     "iq3-dspark": {
+        "short": "IQ3 · DSpark",
         "title": "UD-IQ3_XXS · DSpark Drafter",
         "quant_badge": "IQ3 + DSpark",
         "badge": "Drafter A/B",

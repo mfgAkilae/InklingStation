@@ -148,6 +148,11 @@ class FitContextTests(unittest.TestCase):
             if m["group"] in ("recommended", "tailored") and m["category"] in ("cybersecurity", "uncensored")
         ]
         self.assertEqual(len(specialized_5090), 4)  # Balanced 2x2 Specialized models grid on 32 GB GPUs
+        std_5090_shorts = [
+            m["short"] for m in cat_5090
+            if m["group"] in ("recommended", "tailored") and m["category"] == "standard"
+        ]
+        self.assertEqual(len(std_5090_shorts), len(set(std_5090_shorts)))
 
         amd_6800 = {"name": "AMD Radeon RX 6800 XT", "vendor": "amd", "mem_total": 16384.0, "mem_free": 15200.0}
         cat_6800 = tailored_catalog(amd_6800, "vulkan")
