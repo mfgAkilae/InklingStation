@@ -30,6 +30,7 @@ from .config import (
     Config,
     compute_subagent_context,
     draft_kv_types,
+    effective_batch_sizes,
     fit_context,
     preset_weights_gib,
     resolve_backend,
@@ -309,12 +310,13 @@ def build_command(
         cmd += ["--api-key-file", str(config.key_file_path)]
     if device_id:
         cmd += ["--device", device_id]
+    batch_size, ubatch_size = effective_batch_sizes(preset_name, context)
     cmd += [
         "--flash-attn", "on",
         "--cache-type-k", kv_k,
         "--cache-type-v", kv_v,
-        "--batch-size", str(preset["batch_size"]),
-        "--ubatch-size", str(preset["ubatch_size"]),
+        "--batch-size", str(batch_size),
+        "--ubatch-size", str(ubatch_size),
         # Host-RAM prefix cache and SWA-1024 checkpoints for fast warm tool turns
         "--cache-ram", str(config.effective_cache_ram_mib),
         "--ctx-checkpoints", str(config.ctx_checkpoints),
@@ -365,9 +367,11 @@ def build_command(
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         if gpu_index is not None:
             env["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
-        # Blackwell/Hopper kernel overlap (PDL) and CUDA graph optimization (measured +15% round rate on RTX 5090)
+        # Blackwell/Hopper kernel overlap (PDL) and CUDA graph optimization (measured +15% round rate on RTX 5090).
+        # Chunk size 4096 collapses 24 inter-graph transitions on Inkling 2 Mini down to 3 chunks (-0.3 ms/rnd).
         env.setdefault("GGML_CUDA_PDL", "1")
         env.setdefault("GGML_CUDA_GRAPH_OPT", "1")
+        env.setdefault("GGML_CUDA_GRAPH_CHUNK_SIZE", "4096")
         if sys.platform != "win32":
             lib_dir = str(server_bin.parent)
             env["LD_LIBRARY_PATH"] = f"{lib_dir}:{env['LD_LIBRARY_PATH']}" if env.get("LD_LIBRARY_PATH") else lib_dir

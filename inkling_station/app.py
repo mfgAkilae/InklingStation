@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, clients, installer, metrics, provision, settings
+from . import __version__, clients, installer, metrics, provision, settings, updater
 from .config import (
     ARTIFACTS,
     CONTEXT_CHOICES,
@@ -72,6 +72,7 @@ class Station:
         self.supervisor.before_start = self.apply_pending
         self.setup = Setup(config, self.supervisor.log)
         self.setup.on_done = self._on_setup_done
+        self.updater = updater.Updater(config, self.supervisor.log)
         self.auto_setup = False
         self.setup_location = ""
         self._switch_lock = threading.Lock()
@@ -107,6 +108,17 @@ class Station:
     def start_background(self) -> None:
         self.gpu.start()
         threading.Thread(target=self._poll_loop, name="poller", daemon=True).start()
+        if not self.config.mock:
+            threading.Thread(target=self._update_loop, name="updater", daemon=True).start()
+
+    def _update_loop(self) -> None:
+        if self.quit_event.wait(updater.STARTUP_CHECK_DELAY_SECONDS):
+            return
+        while not self.quit_event.is_set():
+            if self.config.check_updates:
+                self.updater.check_sync(manual=False)
+            if self.quit_event.wait(updater.CHECK_INTERVAL_SECONDS):
+                return
 
     def _poll_loop(self) -> None:
         tick = 0
@@ -336,6 +348,7 @@ class Station:
             },
             **snap,
             "setup": setup_snap,
+            "update": self.updater.snapshot(),
             "switching_to": switching_to,
             "phases": sup.phases() if snap["state"] in ("starting", "preflight") else [],
             "live": self.tracker.latest if ready else None,
@@ -390,6 +403,14 @@ class Station:
                 "category": m["category"],
                 "group": m["group"],
                 "badge": m["role_badge"],
+                "quant_badge": m["quant_badge"],
+                "tagline": m["tagline"],
+                "drafter_label": m["drafter_label"],
+                "context": m["context_target"],
+                "kv": f"{m['kv_k']}/{m['kv_v']}",
+                "vram_gib": m["vram_gib"],
+                "has_dflash2": "dflash" in (m.get("spec_type") or "").lower(),
+                "draft_tokens": int(PRESETS[m["id"]].get("draft_n_max") or 7),
                 "model_gb": m["model_gb"],
                 "missing_gb": m["missing_gb"],
                 "installed": (m["id"] in self._mock_installed) if self.config.mock else m["installed"],
@@ -652,9 +673,38 @@ class Station:
         self.httpd = self.make_server()
         threading.Thread(target=self.httpd.serve_forever, name="http", daemon=True).start()
 
+    def apply_update(self) -> dict:
+        if self.setup.state == "running":
+            return {"ok": False, "error": "Finish or cancel the active model download first."}
+        return self.updater.start_install(self._handoff_update)
+
+    def _handoff_update(self, staged_path: Path) -> None:
+        if self.config.mock:
+            return
+        relaunch_args: list[str] = []
+        if not self.config.open_window:
+            relaunch_args.append("--no-window")
+        rel = self.updater.release or {}
+        is_mig = bool(rel.get("is_migration", True))
+        portable_target = Path(sys.executable).resolve() if (os.name == "nt" and installer.is_portable()) else None
+        migrate_cfg = self.settings_file if self.settings_file.is_file() else None
+        updater.spawn_handoff(
+            staged_path,
+            os.getpid(),
+            relaunch_args=relaunch_args,
+            portable_target=portable_target,
+            is_migration=is_mig,
+            migrate_config=migrate_cfg,
+            old_parent_pid=updater.parent_bootloader_pid(),
+        )
+        # Brief pause so the dashboard sees status="restarting" before the HTTP server shuts down.
+        self.quit_event.wait(1.2)
+        self.quit_event.set()
+
     def shutdown(self) -> None:
         self.quit_event.set()
         try:
+            self.updater.cancel()
             self.setup.cancel()
             self.supervisor.shutdown()
         finally:
@@ -667,6 +717,7 @@ class Station:
         try:
             # 0. Update installed Windows executable/shortcuts immediately when launching a newer release exe
             if not self.config.mock:
+                updater.cleanup_old_updates()
                 self.setup.install_app_only()
 
             # 1. Discover ALL GPUs at startup and pick the relevant one
@@ -716,7 +767,11 @@ class Station:
             print(f"Inkling Station {__version__}: dashboard {self.url}, API {self.config.api_base_url} (model: {MODEL_ID})", flush=True)
         try:
             while not self.quit_event.wait(1.0):
-                if self.config.close_action == "stop" and self.window_gone():
+                if (
+                    self.config.close_action == "stop"
+                    and self.updater.status not in ("downloading", "verifying", "restarting")
+                    and self.window_gone()
+                ):
                     LOG.info("window closed, shutting down")
                     break
         except KeyboardInterrupt:
@@ -943,6 +998,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, station.switch_model(preset_id))
         elif url.path == "/api/stop":
             threading.Thread(target=sup.stop, name="stop", daemon=True).start()
+            self._json(200, {"ok": True})
+        elif url.path == "/api/update/check":
+            started = station.updater.check_async(manual=True)
+            self._json(200, {"ok": True, "started": started, "update": station.updater.snapshot()})
+        elif url.path == "/api/update/install":
+            self._json(200, station.apply_update())
+        elif url.path == "/api/update/cancel":
+            station.updater.cancel()
+            self._json(200, {"ok": True})
+        elif url.path == "/api/update/dismiss":
+            station.updater.dismiss()
             self._json(200, {"ok": True})
         elif url.path == "/api/quit":
             self._json(200, {"ok": True})

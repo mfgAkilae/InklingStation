@@ -48,8 +48,8 @@ class FitContextTests(unittest.TestCase):
         self.assertIsNotNone(fit_nvfp4)
         assert fit_nvfp4 is not None
         self.assertEqual(fit_nvfp4["context"], 262144)
-        self.assertEqual(fit_nvfp4["kv_k"], "q8_0")
-        self.assertEqual(fit_nvfp4["kv_v"], "q4_0")
+        self.assertEqual(fit_nvfp4["kv_k"], "nvfp4")
+        self.assertEqual(fit_nvfp4["kv_v"], "nvfp4")
 
         fit_q4 = fit_context(31.0 * 1024, "q4xl-dflash2-32g", os_headroom_gib=1.0)
         self.assertIsNotNone(fit_q4)

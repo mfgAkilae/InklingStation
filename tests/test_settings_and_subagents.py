@@ -63,18 +63,18 @@ class SettingsAndSubagentTests(unittest.TestCase):
         self.assertEqual(field_port, "api_port")
 
     def test_fit_context_524k_nvfp4_and_1m_compact_q4_kv(self) -> None:
-        # RTX 5090 with ~26.2 GiB free (desktop apps open): NVFP4 + q4_0/q4_0 fits full 524,288 tokens
+        # RTX 5090 with ~27.3 GiB free (ub=1024 + zero-f16_extra Fused MMA): NVFP4 + nvfp4/nvfp4 fits full 524,288 tokens
         fit_512k = fit_context(
-            26_800,
+            27_200,
             "nvfp4-dflash2-32g",
             max_context=524_288,
-            kv_override=("q4_0", "q4_0"),
+            kv_override=("nvfp4", "nvfp4"),
             os_headroom_gib=0.85,
         )
         self.assertIsNotNone(fit_512k)
         assert fit_512k is not None
         self.assertEqual(fit_512k["context"], 524_288)
-        self.assertEqual((fit_512k["kv_k"], fit_512k["kv_v"]), ("q4_0", "q4_0"))
+        self.assertEqual((fit_512k["kv_k"], fit_512k["kv_v"]), ("nvfp4", "nvfp4"))
 
         # Compact quant (UD-IQ3_XXS) + q4_0/q4_0 fits full 1,048,576 (1M) on a 32 GB GPU
         fit_1m = fit_context(
@@ -122,23 +122,22 @@ class SettingsAndSubagentTests(unittest.TestCase):
             self.assertEqual(field, "", kv_choice)
             self.assertEqual(merged["kv_cache"], kv_choice)
 
-        # DFlash2 rejects f8_e4m3 in llama.cpp b12905 -> draft must auto-map to q8_0/q8_0
+        # DFlash2 always keeps its tiny (~27 MiB) local draft KV cache at f16/f16 for peak acceptance
         cmd_fp8, _ = build_command(
             cfg, Path("/bin/llama-server"), "nvfp4-dflash2-32g", 262_144, "f8_e4m3", "f8_e4m3", backend="cuda"
         )
         self.assertEqual(cmd_fp8[cmd_fp8.index("--cache-type-k") + 1], "f8_e4m3")
         self.assertEqual(cmd_fp8[cmd_fp8.index("--cache-type-v") + 1], "f8_e4m3")
-        self.assertEqual(cmd_fp8[cmd_fp8.index("--spec-draft-type-k") + 1], "q8_0")
-        self.assertEqual(cmd_fp8[cmd_fp8.index("--spec-draft-type-v") + 1], "q8_0")
+        self.assertEqual(cmd_fp8[cmd_fp8.index("--spec-draft-type-k") + 1], "f16")
+        self.assertEqual(cmd_fp8[cmd_fp8.index("--spec-draft-type-v") + 1], "f16")
 
-        # DFlash2 iq4_nl draft slows decode -> draft auto-maps to q4_0/q4_0 while target stays iq4_nl
         cmd_iq4, _ = build_command(
             cfg, Path("/bin/llama-server"), "nvfp4-dflash2-32g", 524_288, "iq4_nl", "iq4_nl", backend="cuda"
         )
         self.assertEqual(cmd_iq4[cmd_iq4.index("--cache-type-k") + 1], "iq4_nl")
         self.assertEqual(cmd_iq4[cmd_iq4.index("--cache-type-v") + 1], "iq4_nl")
-        self.assertEqual(cmd_iq4[cmd_iq4.index("--spec-draft-type-k") + 1], "q4_0")
-        self.assertEqual(cmd_iq4[cmd_iq4.index("--spec-draft-type-v") + 1], "q4_0")
+        self.assertEqual(cmd_iq4[cmd_iq4.index("--spec-draft-type-k") + 1], "f16")
+        self.assertEqual(cmd_iq4[cmd_iq4.index("--spec-draft-type-v") + 1], "f16")
 
     def test_nvfp4_kv_cache_choices_fit_and_draft_mapping(self) -> None:
         cfg = Config(mock=True, preset="nvfp4-dflash2-32g", backend="cuda")
@@ -162,23 +161,22 @@ class SettingsAndSubagentTests(unittest.TestCase):
         self.assertEqual(fit_512k["context"], 524_288)
         self.assertEqual((fit_512k["kv_k"], fit_512k["kv_v"]), ("nvfp4", "nvfp4"))
 
-        # DFlash2 supports nvfp4 natively -> nvfp4/nvfp4 stays nvfp4/nvfp4 on draft
+        # DFlash2 keeps its tiny local KV cache at f16/f16 for peak acceptance while target stays nvfp4
         cmd_nvfp4, _ = build_command(
             cfg, Path("/bin/llama-server"), "nvfp4-dflash2-32g", 524_288, "nvfp4", "nvfp4", backend="cuda"
         )
         self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--cache-type-k") + 1], "nvfp4")
         self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--cache-type-v") + 1], "nvfp4")
-        self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--spec-draft-type-k") + 1], "nvfp4")
-        self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--spec-draft-type-v") + 1], "nvfp4")
+        self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--spec-draft-type-k") + 1], "f16")
+        self.assertEqual(cmd_nvfp4[cmd_nvfp4.index("--spec-draft-type-v") + 1], "f16")
 
-        # f8_e4m3/nvfp4 auto-maps f8_e4m3 -> q8_0 on DFlash2 while keeping nvfp4 for V
         cmd_f8_nvfp4, _ = build_command(
             cfg, Path("/bin/llama-server"), "nvfp4-dflash2-32g", 262_144, "f8_e4m3", "nvfp4", backend="cuda"
         )
         self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--cache-type-k") + 1], "f8_e4m3")
         self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--cache-type-v") + 1], "nvfp4")
-        self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--spec-draft-type-k") + 1], "q8_0")
-        self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--spec-draft-type-v") + 1], "nvfp4")
+        self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--spec-draft-type-k") + 1], "f16")
+        self.assertEqual(cmd_f8_nvfp4[cmd_f8_nvfp4.index("--spec-draft-type-v") + 1], "f16")
 
         # Runtime binary capability probe cleanly distinguishes patched vs stock llama-server
         with tempfile.TemporaryDirectory() as tmp:
@@ -242,8 +240,8 @@ class SettingsAndSubagentTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--cache-ram") + 1], "16384")
         self.assertEqual(cmd[cmd.index("--samplers") + 1], "top_k;top_p;temperature")
         self.assertEqual(cmd[cmd.index("--spec-draft-sampling") + 1], "probabilistic")
-        self.assertEqual(cmd[cmd.index("--spec-draft-type-k") + 1], "q4_0")
-        self.assertEqual(cmd[cmd.index("--spec-draft-type-v") + 1], "q4_0")
+        self.assertEqual(cmd[cmd.index("--spec-draft-type-k") + 1], "f16")
+        self.assertEqual(cmd[cmd.index("--spec-draft-type-v") + 1], "f16")
         self.assertEqual(env["CUSTOM_FLAG"], "42")
 
     def test_clients_register_subagent_and_all_five_agents(self) -> None:

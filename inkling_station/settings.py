@@ -52,7 +52,7 @@ MODEL_KEYS = (
     "extra_env",
 )
 # Applied immediately without restarting llama-server.
-APP_KEYS = ("autostart", "close_action", "agents")
+APP_KEYS = ("autostart", "close_action", "agents", "check_updates")
 # Dashboard's own listening port: applies next time Inkling Station starts.
 RESTART_KEYS = ("station_port",)
 EDITABLE = MODEL_KEYS + APP_KEYS + RESTART_KEYS
@@ -78,6 +78,7 @@ KINDS: dict[str, type] = {
     "autostart": bool,
     "close_action": str,
     "agents": list,
+    "check_updates": bool,
 }
 
 MIN_PORT = 1024

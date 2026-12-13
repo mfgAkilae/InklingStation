@@ -296,22 +296,22 @@ KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
     ("iq4_nl", "iq4_nl"): 9_216,
 }
 
-# DFlash2 + FlashAttention MMA compute-scratch scaling per token.
-# Live RTX 5090 measurements on llama.cpp b12910 (CUDA 13.5.37 + NVFP4 KV patch):
-#   f8_e4m3/f8_e4m3 @ 262K -> 24.5 GiB delta, 202.4 tok/s 4K tools (KLD 0.0111)
-#   f8_e4m3/nvfp4   @ 262K -> 23.6 GiB delta, 255.4 tok/s short (KLD 0.0127, beats q8_0/q4_0)
-#   nvfp4/nvfp4     @ 262K -> 22.6 GiB delta, 203.6 tok/s 4K tools (96.2% top-1 FP16 match)
-#   nvfp4/nvfp4     @ 524K -> 26.7 GiB delta, 234.7 tok/s 4K plain / 200.2 tok/s 4K tools
-#   iq4_nl/iq4_nl   @ 524K -> 4.57 GiB KV + 0.16 GiB vec-FA compute (~9,600 B/tok; saves ~3.1 GiB vs q4_0)
+# DFlash2 + FlashAttention compute-scratch scaling per token.
+# Live RTX 5090 measurements on llama.cpp Turbo Master (CUDA 13.5.37 + Fused NVFP4/FP8 Blackwell MMA, ZERO f16_extra):
+#   nvfp4/nvfp4     @ 262K ub1024 -> 23.1 GiB delta, 273.5 tok/s short / 5,567 pp @ 6K / 4,792 pp @ 46K / 155.8 tg @ 90K (20.54 ms/step)
+#   nvfp4/nvfp4     @ 524K ub1024 -> 26.7 GiB delta, 262.0 tok/s short / 4,669 pp @ 46K / 152.7 tg @ 90K (zero paging!)
+#   f8_e4m3/nvfp4   @ 262K ub1024 -> 24.1 GiB delta, 5,537 pp @ 6K / 4,654 pp @ 46K / 3,560 pp @ 90K (KLD 0.0157)
+#   f8_e4m3/f8_e4m3 @ 262K ub1024 -> 24.9 GiB delta, 5,551 pp @ 6K / 4,594 pp @ 46K / 152.1 tg @ 90K (KLD 0.0124)
+#   iq4_nl/iq4_nl   @ 524K -> 4.57 GiB KV + 0.16 GiB vec-FA compute (~9,600 B/tok)
 DFLASH2_KV_BYTES_PER_TOKEN: dict[tuple[str, str], int] = {
     ("f16", "f16"): 8_200,
     ("q8_0", "q8_0"): 6_800,
-    ("f8_e4m3", "f8_e4m3"): 6_400,
+    ("f8_e4m3", "f8_e4m3"): 1_400,
     ("q8_0", "q4_0"): 5_400,
     ("q8_0", "nvfp4"): 5_400,
-    ("f8_e4m3", "nvfp4"): 4_850,
+    ("f8_e4m3", "nvfp4"): 1_200,
     ("q4_0", "q4_0"): 3_300,
-    ("nvfp4", "nvfp4"): 3_300,
+    ("nvfp4", "nvfp4"): 1_000,
     ("iq4_nl", "iq4_nl"): 400,
 }
 
@@ -337,14 +337,14 @@ PRESETS: dict[str, dict] = {
         "blackwell_preferred": True,
         "target": "target_nvfp4",
         "drafter": "dflash2_q8",
-        "drafter_label": "DFlash2 Q8 + ngram-mod (7 draft tokens)",
-        "spec_type": "ngram-mod,draft-dflash2",
+        "drafter_label": "DFlash2 Q8 (7 draft tokens · FP16 draft KV)",
+        "spec_type": "draft-dflash2",
         "draft_n_max": 7,
         "context": 262144,
-        "kv_k": "q8_0",
-        "kv_v": "q4_0",
-        "batch_size": 2048,
-        "ubatch_size": 512,
+        "kv_k": "nvfp4",
+        "kv_v": "nvfp4",
+        "batch_size": 4096,
+        "ubatch_size": 1024,
         "max_seqs": 1,
         "variant": "NVFP4 + DFlash2 Q8",
         "quality_score": 5,
@@ -1125,11 +1125,25 @@ def resolve_backend(requested: str, card: dict | None) -> str:
     return "vulkan"
 
 
-def preset_weights_gib(preset_name: str, vision: bool = False) -> float:
-    """Total fixed VRAM footprint (target + drafter + runtime + optional vision) in GiB."""
+def effective_batch_sizes(preset_name: str, context: int) -> tuple[int, int]:
+    """Return (batch_size, ubatch_size), stepping ub=1024 -> 512 above 524K to free ~1.75 GiB for huge contexts."""
+    preset = PRESETS[preset_name]
+    b = int(preset.get("batch_size") or 2048)
+    ub = int(preset.get("ubatch_size") or 512)
+    if context > 524_288 and ub > 512:
+        return min(b, 2048), 512
+    return b, ub
+
+
+def preset_weights_gib(preset_name: str, vision: bool = False, context: int | None = None) -> float:
+    """Total fixed VRAM footprint (target + drafter + runtime + ubatch scratch + optional vision) in GiB."""
     preset = PRESETS[preset_name]
     total_bytes = ARTIFACTS[preset["target"]]["bytes"]
     runtime = RUNTIME_BASE_GIB
+    _, ub = effective_batch_sizes(preset_name, context if context is not None else int(preset["context"]))
+    if ub > 512:
+        # Measured on RTX 5090 inkling2_loop: ub=1024 adds ~1.75 GiB compute scratch vs ub=512
+        runtime += 1.75 * ((ub - 512) / 512.0)
     if preset.get("drafter"):
         total_bytes += ARTIFACTS[preset["drafter"]]["bytes"]
         runtime += DRAFTER_RUNTIME_GIB
@@ -1156,13 +1170,12 @@ def parse_kv_cache(kv_cache: str, preset_name: str) -> tuple[str, str]:
 def draft_kv_types(kv_k: str, kv_v: str, spec_type: str = "") -> tuple[str, str]:
     """Resolve compatible KV types for the speculative draft model.
 
-    llama.cpp b12905 rejects f8_e4m3 on architecture 'dflash' and slows down on iq4_nl draft KV.
-    DFlash2's local KV buffer is only ~14–27 MiB, so map f8_e4m3 -> q8_0 and iq4_nl -> q4_0.
+    DFlash2's local KV cache is tiny (~14-27 MiB, ~1 MiB delta vs 4-bit), while keeping it at
+    unquantized f16 avoids acceptance drops (+26.8% measured on code edits vs nvfp4 draft KV),
+    avoids f8_e4m3 rejection on architecture 'dflash', and avoids iq4_nl draft slowdown.
     """
     if "dflash" in (spec_type or "").lower():
-        dk = "q8_0" if kv_k == "f8_e4m3" else ("q4_0" if kv_k == "iq4_nl" else kv_k)
-        dv = "q8_0" if kv_v == "f8_e4m3" else ("q4_0" if kv_v == "iq4_nl" else kv_v)
-        return dk, dv
+        return "f16", "f16"
     return kv_k, kv_v
 
 
@@ -1211,7 +1224,7 @@ def fit_context(
     if headroom is None:
         headroom = OS_HEADROOM_WIN_GIB if os.name == "nt" else OS_HEADROOM_LINUX_GIB
     extra_slots = max(0, int(slots) - 1)
-    fixed_gib = preset_weights_gib(preset_name, vision=vision) + extra_slots * EXTRA_SLOT_RUNTIME_GIB
+    fixed_gib = preset_weights_gib(preset_name, vision=vision, context=target_ctx) + extra_slots * EXTRA_SLOT_RUNTIME_GIB
     available_for_kv = free_mib / 1024.0 - fixed_gib - headroom
     if available_for_kv <= 0:
         return None
@@ -1368,6 +1381,10 @@ def tailored_catalog(
         denom = max(1.0, gpu_total_gib)
         spec_effective = preset["spec_type"] if spec_enabled else "none"
         drafter_why = {
+            "draft-dflash2": (
+                "Pure 5-layer DFlash2 block-diffusion drafter proposing fixed 7-token blocks with FP16 draft KV "
+                "(maximizes CUDA graph replay hit rate and avoids ngram-mod thrashing on RTX 5090)."
+            ),
             "ngram-mod,draft-dflash2": (
                 "Stacks zero-VRAM prompt n-gram matching (big wins on code edits and refactors) with a "
                 "5-layer DFlash2 block-diffusion drafter proposing up to 7 tokens per verification pass."
@@ -1474,6 +1491,7 @@ class Config:
     register_clients: bool = True
     agents: list[str] = field(default_factory=lambda: list(DEFAULT_AGENTS))
     open_window: bool = True
+    check_updates: bool = True
     ram_cache_gib: int = 8  # Host-RAM prefix cache in GiB (0 = off, up to 128)
     cache_ram_mib: int = 8192  # Legacy MiB setting; synced with ram_cache_gib
     ctx_checkpoints: int = 16
@@ -1618,6 +1636,7 @@ _FILE_KEYS = {
     "register_clients": bool,
     "agents": list,
     "open_window": bool,
+    "check_updates": bool,
     "ram_cache_gib": int,
     "cache_ram_mib": int,
     "ctx_checkpoints": int,
